@@ -259,6 +259,7 @@ pub fn router_outlet_named<V>(
 
 impl Render for RouterOutlet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        crate::context::note_routed_view(cx.entity_id());
         // Named outlets don't use enter/exit — they resolve separately
         if self.name.is_some() {
             return self.render_named(window, cx);
@@ -541,7 +542,8 @@ impl Render for RouterView {
 /// Resets outlet tracking to "no parent" and then calls `enter_outlet()` to
 /// render `match_stack[0]`. Child outlets inside the builder will see
 /// `PARENT_DEPTH = Some(0)` and render at depth 1, 2, 3...
-pub fn router_view<V>(window: &mut Window, cx: &mut Context<'_, V>) -> AnyElement {
+pub fn router_view<V: 'static>(window: &mut Window, cx: &mut Context<'_, V>) -> AnyElement {
+    crate::context::note_routed_view(cx.entity_id());
     // Reset to "no parent" — ensures router_view always starts as root
     reset_outlet_depth();
 
@@ -723,6 +725,7 @@ pub fn router_link<V: 'static>(
 ) -> Div {
     let path_str: SharedString = path.into();
     let label_str: SharedString = label.into();
+    crate::context::note_routed_view(cx.entity_id());
     let current_path = Navigator::current_path(cx);
     let is_active = is_link_active(&current_path, &path_str, ActiveMatch::Exact);
 

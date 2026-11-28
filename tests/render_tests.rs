@@ -269,3 +269,55 @@ fn test_router_link_click_navigates(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|_, cx| Navigator::current_path(cx)), "/about");
     assert_eq!(last(&log).as_deref(), Some("about"));
 }
+
+/// A view beside the routed content that counts how often it is rendered.
+#[cfg(feature = "gpui-fast")]
+struct Counted(Arc<AtomicUsize>);
+
+#[cfg(feature = "gpui-fast")]
+impl Render for Counted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        div().child("counted")
+    }
+}
+
+/// Root view with a view that reads nothing of the router beside the routed content.
+#[cfg(feature = "gpui-fast")]
+struct SplitShell(gpui::Entity<Counted>);
+
+#[cfg(feature = "gpui-fast")]
+impl Render for SplitShell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div().child(self.0.clone()).child(router_view(window, cx))
+    }
+}
+
+/// Retained-mode GPUI rebuilds every view of every window after
+/// `refresh_windows`. A navigation draws only what reads the router.
+#[cfg(feature = "gpui-fast")]
+#[gpui::test]
+fn test_navigation_leaves_views_that_do_not_read_the_router_alone(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    let log: Log = Arc::default();
+    cx.update(|cx| {
+        init_router(cx, |router| {
+            router.add_route(logged("/", "home", &log));
+            router.add_route(logged("/users/:id", "user", &log));
+        });
+    });
+
+    let renders = Arc::new(AtomicUsize::new(0));
+    let counted_renders = renders.clone();
+    let (_, cx) = cx.add_window_view(move |_, cx| SplitShell(cx.new(|_| Counted(counted_renders))));
+    cx.run_until_parked();
+    assert_eq!(last(&log).as_deref(), Some("home"));
+    let before = renders.load(Ordering::SeqCst);
+    assert!(before > 0);
+
+    navigate(cx, "/users/1");
+    assert_eq!(last(&log).as_deref(), Some("user:1"));
+    navigate(cx, "/users/2");
+    assert_eq!(last(&log).as_deref(), Some("user:2"));
+    assert_eq!(renders.load(Ordering::SeqCst), before);
+}
