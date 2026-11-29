@@ -47,6 +47,7 @@ pub(crate) struct FrameState {
     pub(crate) globals: SceneGlobals,
     pub(crate) depth: DepthTargets,
     pub(crate) layers: TileCache,
+    pub(crate) clips: crate::fast::rounded_clip::ClipPool,
     paints: Vec<PathPaint>,
     curves: Vec<PathCurve>,
     tiles: Vec<PathTile>,
@@ -278,6 +279,7 @@ fn record_with(
 ) -> Result<wgpu::SubmissionIndex> {
     state.bind_groups.begin_frame();
     state.depth.begin_frame();
+    state.clips.begin_frame();
 
     // The layer tiles to rasterize before the frame draws them.
     let planned = state
@@ -813,6 +815,7 @@ pub(crate) fn draw_scene(
         target.bind_group_layouts.fast_rounded_clip.clip_sets(
             target.device,
             target.queue,
+            &state.clips,
             &clip_sets,
         )
     });
