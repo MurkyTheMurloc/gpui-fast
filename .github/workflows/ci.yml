@@ -70,6 +70,9 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo test -p gpui_wgpu --features test-support fast::dynamic_textures -- --nocapture
 
+      - name: Test gpui_navigator
+        run: cargo test -p gpui_navigator
+
       - name: Check gpui_perf
         run: cargo check -p gpui_perf --all-targets
 
@@ -108,7 +111,7 @@ jobs:
         run: script/check-upstream
 
       - name: Rustfmt
-        run: cargo fmt -p gpui -p gpui_perf -- --check
+        run: cargo fmt -p gpui -p gpui_perf -p gpui_navigator -- --check
 
       - name: Clippy
-        run: cargo clippy -p gpui -p gpui_perf --all-targets --features gpui/test-support -- -D warnings
+        run: cargo clippy -p gpui -p gpui_perf -p gpui_navigator --all-targets --features gpui/test-support,gpui_navigator/test-support -- -D warnings

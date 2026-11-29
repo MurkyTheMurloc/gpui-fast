@@ -1,0 +1,308 @@
+//! Rendering tests: draw `RouterView`, `RouterOutlet` and `RouterLink` in a
+//! real (test) window and check what each navigation renders.
+//!
+//! These exercise the GPUI runtime APIs the widgets rely on (window drawing,
+//! keyed state, animations, mouse events), so they are run against every
+//! supported backend in CI.
+
+use gpui::{
+    div, px, size, Context, InteractiveElement, IntoElement, Modifiers, ParentElement, Render,
+    Styled, TestAppContext, VisualTestContext, Window,
+};
+use gpui_navigator::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// Root view that renders the top-level route.
+struct Shell;
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div().size_full().child(router_view(window, cx))
+    }
+}
+
+/// Root view with a `RouterLink` above the routed content.
+struct LinkShell;
+
+impl Render for LinkShell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(
+                RouterLink::new("/about")
+                    .child("About")
+                    .build(cx)
+                    .w(px(100.))
+                    .h(px(20.))
+                    .debug_selector(|| "about-link".to_string()),
+            )
+            .child(router_view(window, cx))
+    }
+}
+
+/// A route whose builder records `label` (plus any `:id` param) on every render.
+fn logged(path: &str, label: &'static str, log: &Log) -> Route {
+    let log = log.clone();
+    Route::new(path, move |_, _, params| {
+        let entry = params
+            .get("id")
+            .map_or_else(|| label.to_string(), |id| format!("{label}:{id}"));
+        log.lock().unwrap().push(entry);
+        div().child(label).into_any_element()
+    })
+}
+
+fn last(log: &Log) -> Option<String> {
+    log.lock().unwrap().last().cloned()
+}
+
+fn navigate(cx: &mut VisualTestContext, path: &str) {
+    cx.update(|_, cx| Navigator::push(cx, path));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn test_router_view_renders_current_route(cx: &mut TestAppContext) {
+    let log: Log = Arc::default();
+    cx.update(|cx| {
+        init_router(cx, |router| {
+            router.add_route(logged("/", "home", &log));
+            router.add_route(logged("/users/:id", "user", &log));
+        });
+    });
+
+    let (_, cx) = cx.add_window_view(|_, _| Shell);
+    assert_eq!(last(&log).as_deref(), Some("home"));
+
+    navigate(cx, "/users/42");
+    assert_eq!(last(&log).as_deref(), Some("user:42"));
+
+    cx.update(|_, cx| Navigator::pop(cx));
+    cx.run_until_parked();
+    assert_eq!(last(&log).as_deref(), Some("home"));
+}
+
+#[gpui::test]
+fn test_router_view_renders_not_found(cx: &mut TestAppContext) {
+    let log: Log = Arc::default();
+    cx.update(|cx| {
+        init_router(cx, |router| {
+            router.add_route(logged("/", "home", &log));
+        });
+    });
+
+    let (_, cx) = cx.add_window_view(|_, _| Shell);
+    let renders = log.lock().unwrap().len();
+
+    // Drawing the built-in 404 page must not panic and must not render "/".
+    navigate(cx, "/missing");
+    assert_eq!(log.lock().unwrap().len(), renders);
+}
+
+#[gpui::test]
+fn test_nested_routes_render_through_outlet(cx: &mut TestAppContext) {
+    let log: Log = Arc::default();
+    let layout_log = log.clone();
+    cx.update(|cx| {
+        init_router(cx, |router| {
+            router.add_route(logged("/", "home", &log));
+            router.add_route(
+                Route::new("/dashboard", move |window, cx, _| {
+                    layout_log.lock().unwrap().push("layout".to_string());
+                    div()
+                        .child("Dashboard")
+                        .child(render_router_outlet(window, cx, None))
+                        .into_any_element()
+                })
+                .children(vec![
+                    Arc::new(logged("overview", "overview", &log)),
+                    Arc::new(logged("settings", "settings", &log)),
+                ]),
+            );
+        });
+    });
+
+    let (_, cx) = cx.add_window_view(|_, _| Shell);
+
+    navigate(cx, "/dashboard/settings");
+    let entries = log.lock().unwrap().clone();
+    let layout = entries.iter().rposition(|e| e == "layout");
+    let child = entries.iter().rposition(|e| e == "settings");
+    assert!(layout.is_some(), "layout not rendered: {entries:?}");
+    assert!(
+        child > layout,
+        "child not rendered after layout: {entries:?}"
+    );
+
+    navigate(cx, "/dashboard/overview");
+    assert_eq!(last(&log).as_deref(), Some("overview"));
+}
+
+#[gpui::test]
+fn test_transitions_render_until_finished(cx: &mut TestAppContext) {
+    let log: Log = Arc::default();
+    cx.update(|cx| {
+        init_router(cx, |router| {
+            router.add_route(logged("/", "home", &log).transition(Transition::fade(100)));
+            router.add_route(logged("/a", "a", &log).transition(Transition::slide_left(100)));
+            router.add_route(logged("/b", "b", &log).transition(Transition::slide_up(100)));
+        });
+    });
+
+    let (_, cx) = cx.add_window_view(|_, _| Shell);
+
+    for (path, label) in [("/a", "a"), ("/b", "b"), ("/", "home")] {
+        navigate(cx, path);
+        // Let the animation run to completion; every frame must draw cleanly.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(last(&log).as_deref(), Some(label));
+    }
+}
+
+#[gpui::test]
+fn test_component_route_keeps_state_across_frames(cx: &mut TestAppContext) {
+    struct Page;
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+            div().child("page")
+        }
+    }
+
+    let created = Arc::new(AtomicUsize::new(0));
+    let counter = created.clone();
+    cx.update(|cx| {
+        init_router(cx, move |router| {
+            router.add_route(Route::new("/", |_, _, _| div().into_any_element()));
+            router.add_route(Route::component_with_context("/form", move |_, cx| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _focus = cx.focus_handle();
+                Page
+            }));
+        });
+    });
+
+    let (_, cx) = cx.add_window_view(|_, _| Shell);
+
+    navigate(cx, "/form");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    navigate(cx, "/");
+    navigate(cx, "/form");
+
+    assert_eq!(created.load(Ordering::SeqCst), 1);
+}
+
+#[gpui::test]
+fn test_named_outlet_redraw_does_not_write_router_global(cx: &mut TestAppContext) {
+    let log: Log = Arc::default();
+    let layout_log = log.clone();
+    cx.update(|cx| {
+        init_router(cx, |router| {
+            router.add_route(
+                Route::new("/app", move |window, cx, _| {
+                    layout_log.lock().unwrap().push("layout".to_string());
+                    div()
+                        .child(render_router_outlet(window, cx, Some("sidebar")))
+                        .into_any_element()
+                })
+                .named_outlet("sidebar", vec![Arc::new(logged("", "sidebar", &log))]),
+            );
+        });
+    });
+
+    let writes = Arc::new(AtomicUsize::new(0));
+    let counter = writes.clone();
+    let _subscription = cx.update(|cx| {
+        cx.observe_global::<GlobalRouter>(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+
+    let (_, cx) = cx.add_window_view(|_, _| Shell);
+    navigate(cx, "/app");
+    assert_eq!(last(&log).as_deref(), Some("sidebar"));
+
+    // Redrawing must not write the router global: under retained-mode GPUI a
+    // global written while drawing counts as changed and rebuilds every view
+    // that reads it on the next frame.
+    let before = writes.load(Ordering::SeqCst);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(writes.load(Ordering::SeqCst), before);
+}
+
+#[gpui::test]
+fn test_router_link_click_navigates(cx: &mut TestAppContext) {
+    let log: Log = Arc::default();
+    cx.update(|cx| {
+        init_router(cx, |router| {
+            router.add_route(logged("/", "home", &log));
+            router.add_route(logged("/about", "about", &log));
+        });
+    });
+
+    let (_, cx) = cx.add_window_view(|_, _| LinkShell);
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let bounds = cx
+        .debug_bounds("about-link")
+        .expect("RouterLink was not drawn");
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    cx.run_until_parked();
+
+    assert_eq!(cx.update(|_, cx| Navigator::current_path(cx)), "/about");
+    assert_eq!(last(&log).as_deref(), Some("about"));
+}
+
+/// A view beside the routed content that counts how often it is rendered.
+struct Counted(Arc<AtomicUsize>);
+
+impl Render for Counted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        div().child("counted")
+    }
+}
+
+/// Root view with a view that reads nothing of the router beside the routed content.
+struct SplitShell(gpui::Entity<Counted>);
+
+impl Render for SplitShell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div().child(self.0.clone()).child(router_view(window, cx))
+    }
+}
+
+/// Retained-mode GPUI rebuilds every view of every window after
+/// `refresh_windows`. A navigation draws only what reads the router.
+#[gpui::test]
+fn test_navigation_leaves_views_that_do_not_read_the_router_alone(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    let log: Log = Arc::default();
+    cx.update(|cx| {
+        init_router(cx, |router| {
+            router.add_route(logged("/", "home", &log));
+            router.add_route(logged("/users/:id", "user", &log));
+        });
+    });
+
+    let renders = Arc::new(AtomicUsize::new(0));
+    let counted_renders = renders.clone();
+    let (_, cx) = cx.add_window_view(move |_, cx| SplitShell(cx.new(|_| Counted(counted_renders))));
+    cx.run_until_parked();
+    assert_eq!(last(&log).as_deref(), Some("home"));
+    let before = renders.load(Ordering::SeqCst);
+    assert!(before > 0);
+
+    navigate(cx, "/users/1");
+    assert_eq!(last(&log).as_deref(), Some("user:1"));
+    navigate(cx, "/users/2");
+    assert_eq!(last(&log).as_deref(), Some("user:2"));
+    assert_eq!(renders.load(Ordering::SeqCst), before);
+}
