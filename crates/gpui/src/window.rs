@@ -5606,6 +5606,14 @@ impl Window {
     /// where the circular arcs meet. This will not display well when combined with dashed borders.
     /// Use `Corners::clamp_radii_for_quad_size` if the radii should fit within the bounds.
     pub fn paint_quad(&mut self, quad: PaintQuad) {
+        self.paint_smoothed_quad(quad, 0.);
+    }
+
+    /// Paints `quad` with its corners smoothed from circular arcs towards a squircle by
+    /// `corner_smoothing`, from 0 to 1. See [`crate::Styled::corner_smoothing`].
+    // ponytail: a parameter, not a `PaintQuad` field, so `PaintQuad` keeps upstream's fields and
+    // code that builds it with a struct literal, like GPUI Kit's, still compiles.
+    pub fn paint_smoothed_quad(&mut self, quad: PaintQuad, corner_smoothing: f32) {
         self.invalidator.debug_assert_paint();
 
         let opacity = self.element_opacity();
@@ -5620,7 +5628,7 @@ impl Window {
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
-            corner_smoothing: quad.corner_smoothing,
+            corner_smoothing: corner_smoothing.clamp(0.0, 1.0),
             pad: 0,
         };
         self.insert_quad(quad);
@@ -8883,20 +8891,9 @@ pub struct PaintQuad {
     pub border_color: Hsla,
     /// The style of the quad's borders.
     pub border_style: BorderStyle,
-    /// How far the corners are smoothed from circular arcs towards a squircle, from 0 to 1.
-    /// See [`crate::Styled::corner_smoothing`].
-    pub corner_smoothing: f32,
 }
 
 impl PaintQuad {
-    /// Sets how far the quad's corners are smoothed towards a squircle, from 0 to 1.
-    pub fn corner_smoothing(self, corner_smoothing: f32) -> Self {
-        PaintQuad {
-            corner_smoothing: corner_smoothing.clamp(0.0, 1.0),
-            ..self
-        }
-    }
-
     /// Sets the corner radii of the quad.
     pub fn corner_radii(self, corner_radii: impl Into<Corners<Pixels>>) -> Self {
         PaintQuad {
@@ -8951,7 +8948,6 @@ pub fn quad(
         border_widths: border_widths.into(),
         border_color: border_color.into(),
         border_style,
-        corner_smoothing: 0.,
     }
 }
 
@@ -8964,7 +8960,6 @@ pub fn fill(bounds: impl Into<Bounds<Pixels>>, background: impl Into<Background>
         border_widths: (0.).into(),
         border_color: transparent_black(),
         border_style: BorderStyle::default(),
-        corner_smoothing: 0.,
     }
 }
 
@@ -8981,7 +8976,6 @@ pub fn outline(
         border_widths: (1.).into(),
         border_color: border_color.into(),
         border_style,
-        corner_smoothing: 0.,
     }
 }
 
