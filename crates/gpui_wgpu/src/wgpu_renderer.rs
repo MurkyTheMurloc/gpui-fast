@@ -1470,8 +1470,9 @@ impl WgpuRendererCore {
     /// A bounds rectangle as a scissor for a target shrunk by the given factor.
     fn scissor(&self, bounds: Bounds<ScaledPixels>, shrink: u32) -> [u32; 4] {
         let shrink = shrink as f32;
-        let width = (self.frame_size.0 as f32 / shrink).floor();
-        let height = (self.frame_size.1 as f32 / shrink).floor();
+        // Matches the target's size, which `Scratch::new` keeps at least one texel.
+        let width = (self.frame_size.0 as f32 / shrink).floor().max(1.);
+        let height = (self.frame_size.1 as f32 / shrink).floor().max(1.);
         let left = (bounds.origin.x.0 / shrink).floor().clamp(0., width);
         let top = (bounds.origin.y.0 / shrink).floor().clamp(0., height);
         let right = ((bounds.origin.x.0 + bounds.size.width.0) / shrink)
@@ -1500,10 +1501,15 @@ impl WgpuRendererCore {
     ) {
         let width = self.frame_size.0 as f32;
         let height = self.frame_size.1 as f32;
-        let left = bounds.origin.x.0.max(0.).min(width);
-        let top = bounds.origin.y.0.max(0.).min(height);
-        let right = (bounds.origin.x.0 + bounds.size.width.0).max(0.).min(width);
+        // Every pixel the bounds touch, including a partly covered last column and row.
+        let left = bounds.origin.x.0.floor().max(0.).min(width);
+        let top = bounds.origin.y.0.floor().max(0.).min(height);
+        let right = (bounds.origin.x.0 + bounds.size.width.0)
+            .ceil()
+            .max(0.)
+            .min(width);
         let bottom = (bounds.origin.y.0 + bounds.size.height.0)
+            .ceil()
             .max(0.)
             .min(height);
         if right <= left || bottom <= top {

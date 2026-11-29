@@ -1407,6 +1407,11 @@ impl MetalRenderer {
             )?,
             None => main_texture.retain(),
         };
+        // A layer that lands outside the target composites nothing, so skip its blur: without a
+        // scissor the blur passes would cover the whole target.
+        if Self::scissor(layer.destination_scissor_bounds(clip), viewport_size, 1).is_none() {
+            return Ok(onto);
+        }
         let blurred = match layer.filter.blurs() {
             true => self.blur_source(
                 command_buffer,
