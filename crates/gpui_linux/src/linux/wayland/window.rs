@@ -2500,6 +2500,8 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
     }
 }
 
+// gpui-fast draws the blur region with `blur_region`; upstream's helper stays for its tests.
+#[cfg(test)]
 fn add_rounded_rect(
     area: Bounds<i32>,
     radii: Corners<Pixels>,
