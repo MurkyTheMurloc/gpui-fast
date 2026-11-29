@@ -6,6 +6,7 @@ use crate::{
     BorderStyle, Bounds, ContentMask, Corners, Edges, EntityId, Hsla, Pixels, Quad, ScaledPixels,
     Scene, Size, point, rgba, size, transparent_black,
 };
+use collections::{FxHashMap, FxHashSet};
 use std::{
     collections::VecDeque,
     env,
@@ -87,16 +88,15 @@ pub(crate) struct DebugFrameOverlay {
     total_frame_count: u64,
     work: FrameWork,
     counting: FrameWork,
-    repaints: Vec<Repaint>,
-    notified: Vec<EntityId>,
-    tally: Vec<(EntityId, u32)>,
+    repaints: FxHashMap<EntityId, Repaint>,
+    notified: FxHashSet<EntityId>,
+    tally: FxHashMap<EntityId, u32>,
     flushed: Instant,
     logging: bool,
     show_repaints: bool,
 }
 
 struct Repaint {
-    view: EntityId,
     bounds: Bounds<Pixels>,
     at: Instant,
 }
@@ -109,9 +109,9 @@ impl DebugFrameOverlay {
             total_frame_count: 0,
             work: FrameWork::default(),
             counting: FrameWork::default(),
-            repaints: Vec::new(),
-            notified: Vec::new(),
-            tally: Vec::new(),
+            repaints: FxHashMap::default(),
+            notified: FxHashSet::default(),
+            tally: FxHashMap::default(),
             flushed: Instant::now(),
             logging: flag_from_env("GPUI_LOG_NOTIFIES"),
             show_repaints: flag_from_env("GPUI_SHOW_REPAINTS"),
@@ -134,25 +134,16 @@ impl DebugFrameOverlay {
             return;
         }
         let at = Instant::now();
-        match self.repaints.iter_mut().find(|mark| mark.view == view) {
-            Some(mark) => {
-                mark.bounds = bounds;
-                mark.at = at;
-            }
-            None => self.repaints.push(Repaint { view, bounds, at }),
-        }
+        self.repaints.insert(view, Repaint { bounds, at });
     }
 
     /// Notes the view a notify named, to be washed once its bounds are known.
     pub(crate) fn note_notified(&mut self, view: EntityId) {
-        if self.show_repaints && !self.notified.contains(&view) {
-            self.notified.push(view);
+        if self.show_repaints {
+            self.notified.insert(view);
         }
         if self.logging {
-            match self.tally.iter_mut().find(|(id, _)| *id == view) {
-                Some((_, count)) => *count += 1,
-                None => self.tally.push((view, 1)),
-            }
+            *self.tally.entry(view).or_default() += 1;
         }
     }
 
@@ -162,7 +153,7 @@ impl DebugFrameOverlay {
             return None;
         }
         self.flushed = Instant::now();
-        let mut tally = std::mem::take(&mut self.tally);
+        let mut tally: Vec<_> = std::mem::take(&mut self.tally).into_iter().collect();
         tally.sort_unstable_by_key(|(_, count)| std::cmp::Reverse(*count));
         Some(tally)
     }
@@ -170,7 +161,7 @@ impl DebugFrameOverlay {
     /// The views the wash marks.
     #[cfg(test)]
     pub(crate) fn washed(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.repaints.iter().map(|mark| mark.view)
+        self.repaints.keys().copied()
     }
 
     pub(crate) fn was_notified(&self, view: EntityId) -> bool {
@@ -209,7 +200,7 @@ impl DebugFrameOverlay {
 
     /// Starts a fresh tally, retiring marks that have finished fading.
     pub(crate) fn begin_frame(&mut self) {
-        self.repaints.retain(|mark| mark.at.elapsed() < FLASH);
+        self.repaints.retain(|_, mark| mark.at.elapsed() < FLASH);
         self.counting = FrameWork::default();
     }
 
@@ -339,7 +330,7 @@ impl DebugFrameOverlay {
             },
         };
         let edge = (scale_factor).max(1.);
-        for mark in &self.repaints {
+        for mark in self.repaints.values() {
             let left = 1. - mark.at.elapsed().as_secs_f32() / FLASH.as_secs_f32();
             if left <= 0. {
                 continue;
