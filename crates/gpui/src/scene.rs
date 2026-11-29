@@ -155,6 +155,7 @@ impl Scene {
             sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
         }
+        crate::fast::rounded_clip_scene::advance_animations(self, elapsed);
     }
 
     pub fn len(&self) -> usize {
@@ -1964,6 +1965,11 @@ pub struct SpriteAnimationId(u32);
 impl SpriteAnimationId {
     /// No animation.
     pub const NONE: Self = Self(u32::MAX);
+
+    /// The animation's index among its scene's animations, unless it is [`Self::NONE`].
+    pub(crate) fn index(self) -> Option<usize> {
+        (self != Self::NONE).then_some(self.0 as usize)
+    }
 }
 
 impl Default for SpriteAnimationId {

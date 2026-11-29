@@ -193,6 +193,14 @@ impl LayerContent {
         }
     }
 
+    /// The content's scene, when it is one part that nothing else shares, to change in place.
+    pub(crate) fn scene_mut(&mut self) -> Option<&mut Scene> {
+        match Rc::get_mut(&mut self.parts)? {
+            [part] => Rc::get_mut(&mut part.scene),
+            _ => None,
+        }
+    }
+
     /// The scenes of the content's parts, in order.
     #[cfg(test)]
     pub(crate) fn part_scenes(&self) -> impl Iterator<Item = &Rc<Scene>> {

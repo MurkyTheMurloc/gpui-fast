@@ -8,7 +8,7 @@
 //! Renderers evaluate the independent padding edges in colour fragments;
 //! rounded groups do not allocate intermediate render targets.
 
-use std::mem;
+use std::{mem, time::Duration};
 
 use crate::fast::rounded_clip::{ClipOperation, Shape};
 use crate::{
@@ -124,6 +124,21 @@ pub(crate) fn compile(scene: &mut Scene) {
                     stack.last_mut().unwrap().insert_primitive(*view);
                 }
             }
+            // An animated sprite inside a clip takes its animation into the clip's scene, which
+            // `advance_animations` moves it in.
+            PaintOperation::Primitive(crate::Primitive::MonochromeSprite(sprite))
+                if stack.len() > 1 =>
+            {
+                let clip = stack.last_mut().unwrap();
+                match sprite
+                    .animation
+                    .index()
+                    .and_then(|index| scene.animations.get(index))
+                {
+                    Some(animation) => clip.insert_animated_sprite(*sprite, *animation),
+                    None => clip.insert_primitive(*sprite),
+                }
+            }
             PaintOperation::Primitive(primitive) => stack
                 .last_mut()
                 .unwrap()
@@ -180,11 +195,22 @@ pub(crate) fn compile(scene: &mut Scene) {
     compiled.sort_scratch = mem::take(&mut scene.sort_scratch);
     // The original spans index `operations`, which the compiled scene keeps; its own index the
     // root's shorter stream and miss every span inside a clip. The animations go along, and
-    // `Scene::finish` points them at the root's sprites. ponytail: an animated sprite inside a
-    // clip lands in a clip's scene and stays still; move animations per clip scene if that shows.
+    // `Scene::finish` points them at the root's sprites; a clip's scene has its own.
     compiled.spans = mem::take(&mut scene.spans);
     compiled.animations = mem::take(&mut scene.animations);
     *scene = compiled;
+}
+
+/// Moves the animated sprites inside `scene`'s rounded clips, as [`Scene::advance_animations`]
+/// moves its own. A clip scene something else still holds is left as it is.
+pub(crate) fn advance_animations(scene: &mut Scene, elapsed: Duration) {
+    for frame in &mut scene.layers.frames {
+        if frame.tile_size == 0
+            && let Some(clip) = frame.content.scene_mut()
+        {
+            clip.advance_animations(elapsed);
+        }
+    }
 }
 
 /// The bounds trees of the scenes `compile` builds: the root scene's, and
