@@ -26,7 +26,7 @@ define_class!(
         fn needs_update(&self, _link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
             // The callback may destroy its frame source, releasing our owner's retain.
             let delegate = self.retain();
-            (delegate.ivars().callback)(update);
+            crate::fast::display_link::run_update(|| (delegate.ivars().callback)(update));
         }
     }
 );
@@ -99,6 +99,6 @@ impl MetalFrameSource {
 
 impl Drop for MetalFrameSource {
     fn drop(&mut self) {
-        self.link.invalidate();
+        crate::fast::display_link::invalidate(&self.link);
     }
 }
