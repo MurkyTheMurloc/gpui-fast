@@ -309,9 +309,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_animated_sprite_inside_a_rounded_clip_keeps_moving() {
-        let bounds = shape().bounds;
+    fn spinner(
+        bounds: crate::Bounds<ScaledPixels>,
+    ) -> (crate::MonochromeSprite, crate::scene::SpriteAnimation) {
         let sprite = crate::MonochromeSprite {
             order: 0,
             animation: crate::SpriteAnimationId::NONE,
@@ -337,6 +337,50 @@ mod tests {
             Default::default(),
             1.,
         );
+        (sprite, spin)
+    }
+
+    #[test]
+    fn an_animated_sprite_beside_a_rounded_clip_keeps_moving() {
+        let mut scene = Scene::default();
+        record(&mut scene, ClipOperation::Begin(shape()));
+        scene.insert_primitive(quad());
+        record(&mut scene, ClipOperation::End);
+        let beside = crate::Bounds::new(
+            at(100., 0.),
+            crate::size(ScaledPixels(10.), ScaledPixels(10.)),
+        );
+        let (sprite, spin) = spinner(beside);
+        scene.insert_animated_sprite(sprite, spin);
+        scene.finish();
+
+        scene.advance_animations(std::time::Duration::from_millis(250));
+        assert_eq!(scene.monochrome_sprites.len(), 1);
+        assert_ne!(
+            scene.monochrome_sprites[0].transformation,
+            crate::TransformationMatrix::unit(),
+            "a quarter turn in, the sprite has turned"
+        );
+    }
+
+    #[test]
+    fn a_span_painted_beside_a_rounded_clip_replays() {
+        let mut previous = Scene::default();
+        record(&mut previous, ClipOperation::Begin(shape()));
+        previous.insert_primitive(quad());
+        record(&mut previous, ClipOperation::End);
+        previous.push_span(1, crate::Bounds::default());
+        previous.insert_primitive(quad());
+        previous.pop_span();
+        previous.finish();
+
+        let mut scene = Scene::default();
+        assert!(scene.replay_span(1, &previous, 1.));
+    }
+
+    #[test]
+    fn an_animated_sprite_inside_a_rounded_clip_keeps_moving() {
+        let (sprite, spin) = spinner(shape().bounds);
         let mut scene = Scene::default();
         record(&mut scene, ClipOperation::Begin(shape()));
         scene.insert_animated_sprite(sprite, spin);
