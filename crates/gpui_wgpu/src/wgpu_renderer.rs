@@ -3494,6 +3494,8 @@ impl WgpuRenderer {
         let Some(core) = self.core_mut() else {
             return;
         };
+        // The scroll layers' tiles too: rasterized again on the next scroll, not held while idle.
+        crate::fast::layers::TileCache::clear(&mut core.fast_frame.layers);
         let resources = &mut core.resources;
         resources.release_targets_idle_at(Instant::now());
         // A dropped texture is only freed when the device is next maintained, which a frame

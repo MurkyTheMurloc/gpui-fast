@@ -724,6 +724,8 @@ impl MetalRenderer {
     /// checks this itself, so a caller only needs it for a window that has stopped drawing.
     pub fn release_idle_targets(&mut self) {
         self.release_targets_idle_at(Instant::now());
+        // The scroll layers' tiles too: rasterized again on the next scroll, not held while idle.
+        crate::fast::layers::TileCache::clear(&mut self.fast_layers);
     }
 
     /// Drops every offscreen target that no frame has drawn through within `IDLE_RELEASE` of
