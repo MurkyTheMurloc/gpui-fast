@@ -4250,10 +4250,6 @@ impl Window {
     }
 
     #[inline]
-    #[allow(
-        dead_code,
-        reason = "sonora's repaint wash; not yet called from gpui-fast's retained views"
-    )]
     pub(crate) fn note_view_cache(&mut self, reused: bool) {
         #[cfg(feature = "profiler")]
         self.debug_frame_overlay.note_view(reused);
@@ -4263,27 +4259,11 @@ impl Window {
 
     /// Washes this view if a notify named it since the last frame.
     #[inline]
-    #[allow(
-        dead_code,
-        reason = "sonora's repaint wash; not yet called from gpui-fast's retained views"
-    )]
     pub(crate) fn note_notified(&mut self, view: EntityId, bounds: Bounds<Pixels>) {
         #[cfg(feature = "profiler")]
         if self.debug_frame_overlay.was_notified(view) {
             self.debug_frame_overlay.note_repaint(view, bounds);
         }
-        #[cfg(not(feature = "profiler"))]
-        let _ = (view, bounds);
-    }
-
-    #[inline]
-    #[allow(
-        dead_code,
-        reason = "sonora's repaint wash; not yet called from gpui-fast's retained views"
-    )]
-    pub(crate) fn note_repaint(&mut self, view: EntityId, bounds: Bounds<Pixels>) {
-        #[cfg(feature = "profiler")]
-        self.debug_frame_overlay.note_repaint(view, bounds);
         #[cfg(not(feature = "profiler"))]
         let _ = (view, bounds);
     }
@@ -9860,6 +9840,46 @@ mod tests {
         cx.simulate_window_resize(handle, resized_size);
         cx.run_until_parked();
         assert_eq!(window_state(cx), (false, resized_size, resized_size));
+    }
+
+    /// The repaint wash marks the view a notify named and built again, not the view around it
+    /// that only drew it into last frame's paint.
+    #[cfg(feature = "profiler")]
+    #[crate::test]
+    fn the_repaint_wash_marks_the_notified_view_alone(cx: &mut TestAppContext) {
+        use crate::Entity;
+
+        struct Child;
+        impl Render for Child {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size(px(10.))
+            }
+        }
+        struct Parent(Entity<Child>);
+        impl Render for Parent {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        let child = cx.new(|_| Child);
+        let window = cx.add_window({
+            let child = child.clone();
+            move |_, _| Parent(child)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.set_show_repaints(true);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        child.update(cx, |_, cx| cx.notify());
+        let child_id = child.entity_id();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let washed: Vec<_> = window.debug_frame_overlay.washed().collect();
+            assert_eq!(washed, vec![child_id]);
+        })
+        .unwrap();
     }
 
     /// Platforms that stop requesting frames for idle windows (currently web)

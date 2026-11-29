@@ -1909,6 +1909,15 @@ pub(crate) fn prepaint_view<V: View>(
     let prepaint = view.prepaint_view_inner(global_id, bounds, layout, window, cx);
     #[cfg(feature = "profiler")]
     end_view_profile(view, start, crate::profiler::ViewPhase::Prepaint, window);
+    // The debug overlay counts views drawn from last frame against views built again, and
+    // washes a view built again because a notify named it.
+    if let Some(entity_id) = view.entity_id {
+        let reused = matches!(prepaint, ViewPrepaint::Reused(_) | ViewPrepaint::Spliced(_));
+        window.note_view_cache(reused);
+        if !reused {
+            window.note_notified(entity_id, bounds);
+        }
+    }
     ViewPrepaintState(prepaint)
 }
 
