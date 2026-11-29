@@ -1203,7 +1203,7 @@ impl MetalRenderer {
                     let layer = scene.effects[index];
                     let clip = spans.pop().unwrap_or_else(|| layer.destination_clip());
                     end_encoding(encoder);
-                    let onto = self.close_layer(
+                    self.close_layer(
                         command_buffer,
                         layer,
                         clip,
@@ -1211,13 +1211,6 @@ impl MetalRenderer {
                         main_texture,
                         viewport_size,
                     )?;
-                    *encoder = Some(self.scene_encoder(
-                        command_buffer,
-                        &onto,
-                        viewport_size,
-                        None,
-                        depth_scale,
-                    )?);
                 }
 
                 for index in wanted.iter().skip(shared + usize::from(merged)) {
@@ -1239,6 +1232,24 @@ impl MetalRenderer {
                 }
             }
 
+            // A closed layer leaves no pass open, so that closing several, or opening another
+            // right after, starts no empty pass: the pass resumes here, onto the innermost
+            // open layer or the frame, once there is something to draw.
+            if encoder.is_none() {
+                let target = match stack.len().checked_sub(1) {
+                    Some(depth) => {
+                        self.filter_texture(FilterTarget::Layer(depth), viewport_size)?
+                    }
+                    None => main_texture.retain(),
+                };
+                *encoder = Some(self.scene_encoder(
+                    command_buffer,
+                    &target,
+                    viewport_size,
+                    None,
+                    depth_scale,
+                )?);
+            }
             let command_encoder = encoder.as_deref().context("no open render pass")?;
             // Quad shaders assign each quad its own depth.
             // In every other batch type, the depth is fixed to the position of the quad cursor.
@@ -1364,7 +1375,7 @@ impl MetalRenderer {
             let layer = scene.effects[index];
             let clip = spans.pop().unwrap_or_else(|| layer.destination_clip());
             end_encoding(encoder);
-            let onto = self.close_layer(
+            self.close_layer(
                 command_buffer,
                 layer,
                 clip,
@@ -1372,20 +1383,13 @@ impl MetalRenderer {
                 main_texture,
                 viewport_size,
             )?;
-            *encoder = Some(self.scene_encoder(
-                command_buffer,
-                &onto,
-                viewport_size,
-                None,
-                depth_scale,
-            )?);
         }
 
         Ok(())
     }
 
-    /// Blurs a filtered layer that has just closed, when its filter asks for a blur, composites
-    /// it into its parent and returns the parent, so the caller can resume drawing there.
+    /// Blurs a filtered layer that has just closed, when its filter asks for a blur, and
+    /// composites it into its parent.
     /// `depth` is the closed layer's own nesting depth.
     fn close_layer(
         &mut self,
@@ -1395,7 +1399,7 @@ impl MetalRenderer {
         depth: usize,
         main_texture: &ProtocolObject<dyn MTLTexture>,
         viewport_size: Size<DevicePixels>,
-    ) -> Result<Retained<ProtocolObject<dyn MTLTexture>>> {
+    ) -> Result<()> {
         let source = self.filter_texture(
             FilterTarget::Layer(depth.min(LAYER_DEPTH - 1)),
             viewport_size,
@@ -1410,7 +1414,7 @@ impl MetalRenderer {
         // A layer that lands outside the target composites nothing, so skip its blur: without a
         // scissor the blur passes would cover the whole target.
         if Self::scissor(layer.destination_scissor_bounds(clip), viewport_size, 1).is_none() {
-            return Ok(onto);
+            return Ok(());
         }
         let blurred = match layer.filter.blurs() {
             true => self.blur_source(
@@ -1423,8 +1427,7 @@ impl MetalRenderer {
             )?,
             false => source,
         };
-        self.composite_layer(command_buffer, &blurred, &onto, layer, clip, viewport_size)?;
-        Ok(onto)
+        self.composite_layer(command_buffer, &blurred, &onto, layer, clip, viewport_size)
     }
 
     /// Clamps a region to the target it is drawn into, shrunk to the blur step it runs at.
@@ -3248,6 +3251,61 @@ fn nested_backdrops_sample_ancestor_layers() -> anyhow::Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// What a layer draws after a layer nested in it closes lands in it, not in the frame: the
+/// blue quad follows only the outer layer's shift, the red one both.
+#[cfg(test)]
+#[test]
+fn drawing_resumes_in_the_outer_layer_after_a_nested_one_closes() -> anyhow::Result<()> {
+    use gpui::{
+        BorderStyle, Bounds, ContentMask, Corners, Edges, Filter, PlatformHeadlessRenderer as _,
+        Quad, ScaledPixels, Scene, point, size,
+    };
+    let full = Bounds::new(
+        point(ScaledPixels(0.), ScaledPixels(0.)),
+        size(ScaledPixels(64.), ScaledPixels(64.)),
+    );
+    let shifted = |x: f32, y: f32| Filter {
+        translate: point(ScaledPixels(x), ScaledPixels(y)),
+        ..Filter::default()
+    };
+    let square = |scene: &mut Scene, y: f32, color: gpui::Hsla| {
+        let bounds = Bounds::new(
+            point(ScaledPixels(0.), ScaledPixels(y)),
+            size(ScaledPixels(16.), ScaledPixels(16.)),
+        );
+        scene.insert_primitive(Quad {
+            order: 0,
+            border_style: BorderStyle::Solid,
+            bounds,
+            content_mask: ContentMask { bounds: full },
+            background: color.into(),
+            border_color: color,
+            corner_radii: Corners::default(),
+            border_widths: Edges::default(),
+            corner_smoothing: 0.,
+            pad: 0,
+        });
+    };
+    let mut scene = Scene::default();
+    scene.push_filter(full, full.center(), full, shifted(16., 0.));
+    scene.push_filter(full, full.center(), full, shifted(0., 16.));
+    square(&mut scene, 0., gpui::red());
+    scene.pop_filter();
+    square(&mut scene, 32., gpui::blue());
+    scene.pop_filter();
+    scene.finish();
+
+    let mut renderer = MetalHeadlessRenderer::new()?;
+    let image = renderer.render_scene_to_image(
+        &scene,
+        gpui::size(gpui::DevicePixels(64), gpui::DevicePixels(64)),
+    )?;
+    assert_eq!(image.get_pixel(24, 24).0, [255, 0, 0, 255]);
+    assert_eq!(image.get_pixel(24, 40).0, [0, 0, 255, 255]);
+    assert_ne!(image.get_pixel(8, 40).0, [0, 0, 255, 255]);
     Ok(())
 }
 
