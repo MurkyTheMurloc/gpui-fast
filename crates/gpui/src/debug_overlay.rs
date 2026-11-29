@@ -96,10 +96,6 @@ pub(crate) struct DebugFrameOverlay {
 }
 
 struct Repaint {
-    #[allow(
-        dead_code,
-        reason = "sonora's repaint wash; not yet called from gpui-fast's retained views"
-    )]
     view: EntityId,
     bounds: Bounds<Pixels>,
     at: Instant,
@@ -133,10 +129,6 @@ impl DebugFrameOverlay {
 
     /// Records a view that re-rendered, so the wash can mark it. A view that
     /// keeps rendering keeps its mark fresh; one that stops fades out.
-    #[allow(
-        dead_code,
-        reason = "sonora's repaint wash; not yet called from gpui-fast's retained views"
-    )]
     pub(crate) fn note_repaint(&mut self, view: EntityId, bounds: Bounds<Pixels>) {
         if !self.show_repaints {
             return;
@@ -175,10 +167,12 @@ impl DebugFrameOverlay {
         Some(tally)
     }
 
-    #[allow(
-        dead_code,
-        reason = "sonora's repaint wash; not yet called from gpui-fast's retained views"
-    )]
+    /// The views the wash marks.
+    #[cfg(test)]
+    pub(crate) fn washed(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.repaints.iter().map(|mark| mark.view)
+    }
+
     pub(crate) fn was_notified(&self, view: EntityId) -> bool {
         self.notified.contains(&view)
     }
@@ -200,10 +194,6 @@ impl DebugFrameOverlay {
         self.counting.views += 1;
     }
 
-    #[allow(
-        dead_code,
-        reason = "sonora's repaint wash; not yet called from gpui-fast's retained views"
-    )]
     pub(crate) fn note_view(&mut self, reused: bool) {
         match reused {
             true => self.counting.reused += 1,
