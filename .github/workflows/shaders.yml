@@ -25,15 +25,16 @@ jobs:
           name: squircle-macos
           path: target/release/examples/squircle
 
-  hlsl:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      # The build script compiles shaders.hlsl with fxc from the Windows SDK, in release builds
-      # only. Debug builds compile them when the app starts.
-      - run: cargo build --release --package gpui --example squircle
-      - uses: actions/upload-artifact@v4
-        with:
-          name: squircle-windows
-          path: target/release/examples/squircle.exe
+  # Disabled: Windows support was dropped (28d4a09), so gpui_platform no longer builds there.
+  # hlsl:
+  #   runs-on: windows-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: Swatinem/rust-cache@v2
+  #     # The build script compiles shaders.hlsl with fxc from the Windows SDK, in release builds
+  #     # only. Debug builds compile them when the app starts.
+  #     - run: cargo build --release --package gpui --example squircle
+  #     - uses: actions/upload-artifact@v4
+  #       with:
+  #         name: squircle-windows
+  #         path: target/release/examples/squircle.exe
