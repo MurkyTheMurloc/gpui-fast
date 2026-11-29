@@ -173,8 +173,13 @@ impl Bindings {
 
         // A slot is written again only by a later frame: queue writes land before the
         // submission that follows them, after the earlier frames that read the slot.
-        let width = slot.texture.size().width;
-        let rows = texels.div_ceil(width);
+        // Only the texels the clips take: a slot a busier frame grew is wider than this one needs.
+        let rows = texels.div_ceil(slot.texture.size().width);
+        let width = if rows == 1 {
+            texels
+        } else {
+            slot.texture.size().width
+        };
         let mut data = bytemuck::cast_slice::<Clip, u8>(&all).to_vec();
         data.resize((width * rows * 16) as usize, 0);
         queue.write_texture(
