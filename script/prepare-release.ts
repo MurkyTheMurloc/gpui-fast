@@ -96,7 +96,7 @@ export function prepare(config: ReleaseConfig, version: string, dest = DEST): vo
       include: ["/src/**", "/resources/**", "/build.rs", "/Cargo.toml", "/README.md", "/LICENSE", "/NOTICE"],
     });
     delete pkg.metadata;
-    manifest.lib.name = name;
+    (manifest.lib ??= {}).name = name;
     for (const field of ["lints", "example", "bench", "test", "dev-dependencies"]) delete manifest[field];
     // Published crates have no workspace to inherit lints from; keep its rustc
     // lints so upstream's cfgs, such as `rust_analyzer`, stay allowed.
