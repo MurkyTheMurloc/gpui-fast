@@ -761,6 +761,8 @@ mod paint {
         panel: Hsla,
         scroll: crate::ScrollHandle,
         height: crate::Pixels,
+        /// Draws a blurred badge beside the scroll container.
+        blurred: bool,
     }
 
     impl crate::Render for Rows {
@@ -773,16 +775,26 @@ mod paint {
                 InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
                 Styled as _,
             };
-            crate::div().size_full().bg(self.panel).child(
+            let badge = self.blurred.then(|| {
                 crate::div()
-                    .id("s")
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .h(self.height)
-                    .children(
-                        (0..self.rows).map(|i| crate::div().h(crate::px(20.)).bg(row_color(i))),
-                    ),
-            )
+                    .size(crate::px(10.))
+                    .bg(crate::black())
+                    .blur(crate::px(4.))
+            });
+            crate::div()
+                .size_full()
+                .bg(self.panel)
+                .child(
+                    crate::div()
+                        .id("s")
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .h(self.height)
+                        .children(
+                            (0..self.rows).map(|i| crate::div().h(crate::px(20.)).bg(row_color(i))),
+                        ),
+                )
+                .children(badge)
         }
     }
 
@@ -800,6 +812,7 @@ mod paint {
             panel: crate::white(),
             scroll: crate::ScrollHandle::new(),
             height,
+            blurred: false,
         });
         // The first frame redraws everything, which never uses layers.
         cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
@@ -1323,6 +1336,46 @@ mod paint {
                     .map(|(key, coord)| (key, coord, *sprite))
             })
             .collect()
+    }
+
+    /// Scroll layers are chosen from the frame before, so the frame a filter first appears in
+    /// still composites them and draws the filter plainly. The window asks for the next frame
+    /// at once, which draws the filter without layers, rather than leaving a still window so.
+    #[crate::test]
+    fn a_filter_appearing_in_a_composited_frame_is_drawn_again_at_once(
+        cx: &mut crate::TestAppContext,
+    ) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        use crate::fast::layers::policy::Decision;
+        let window = rows_window(cx, 40);
+        draw_deciding(cx, window, Decision::Repaint);
+        window
+            .update(cx, |view, _, _| {
+                view.scroll
+                    .set_offset(crate::point(crate::px(0.), crate::px(-130.)));
+                view.blurred = true;
+            })
+            .unwrap();
+        draw_deciding(cx, window, Decision::Composite);
+        // The next frame is drawn once the window sees it is asked for, if it was not already.
+        // Without that request, the composited frame would stay.
+        cx.update_window(window.into(), |_, window, cx| {
+            if window.invalidator.is_dirty() {
+                window.draw(cx).clear(cx);
+            }
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, window, _| {
+            let scene = &window.rendered_frame.scene;
+            assert!(crate::fast::layers::draws_filters(scene));
+            assert!(
+                scene.layers.frames.is_empty(),
+                "the filter is drawn without layers"
+            );
+        })
+        .unwrap();
     }
 
     #[crate::test]
