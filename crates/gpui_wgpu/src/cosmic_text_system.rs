@@ -520,7 +520,9 @@ impl CosmicTextSystemState {
                 };
 
             // A static face looks the same at every requested weight, so all of them share
-            // the entry filed under `STATIC_WEIGHT`.
+            // the entry filed under `STATIC_WEIGHT`, as long as they also fall back to the same
+            // faces: a fallback family's faces are picked by weight, so a bold request's chain
+            // can differ, and must not replace the one regular text falls back through.
             let static_key = wght_coords.is_empty().then(|| LoadedFontKey {
                 database_id,
                 font: FontKey {
@@ -531,8 +533,10 @@ impl CosmicTextSystemState {
             if let Some(&font_id) = static_key
                 .as_ref()
                 .and_then(|static_key| self.loaded_font_ids_by_key.get(static_key))
+                .filter(|font_id| {
+                    *self.loaded_fonts[font_id.0].user_fallback_chain == *user_fallback_chain
+                })
             {
-                self.loaded_fonts[font_id.0].user_fallback_chain = Arc::clone(&user_fallback_chain);
                 loaded_font_ids.push(font_id);
                 self.loaded_font_ids_by_key.insert(key, font_id);
                 continue;
@@ -550,7 +554,9 @@ impl CosmicTextSystemState {
             });
             self.loaded_font_ids_by_key.insert(key, font_id);
             if let Some(static_key) = static_key {
-                self.loaded_font_ids_by_key.insert(static_key, font_id);
+                self.loaded_font_ids_by_key
+                    .entry(static_key)
+                    .or_insert(font_id);
             }
         }
 
@@ -1367,6 +1373,27 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn a_bold_request_leaves_the_fallbacks_of_regular_text_alone() -> Result<()> {
+        let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
+        text_system.add_fonts(vec![
+            Cow::Borrowed(IBM_PLEX),
+            Cow::Borrowed(LILEX),
+            Cow::Borrowed(include_bytes!("../../../assets/fonts/lilex/Lilex-Bold.ttf")),
+        ])?;
+        let mut font = gpui::font("IBM Plex Sans");
+        font.fallbacks = Some(FontFallbacks::from_fonts(vec!["Lilex".into()]));
+        let first_fallback =
+            |font_id: FontId| text_system.0.read().loaded_fonts[font_id.0].user_fallback_chain[0].0;
+
+        let regular = text_system.font_id(&font)?;
+        let lilex_regular = first_fallback(regular);
+        // IBM Plex Sans has only its static regular face here, which a bold request also gets.
+        text_system.font_id(&font.clone().bold())?;
+        assert_eq!(first_fallback(text_system.font_id(&font)?), lilex_regular);
+        Ok(())
+    }
 
     #[test]
     fn all_font_names_tracks_available_families() -> Result<()> {

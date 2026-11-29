@@ -309,6 +309,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_animated_sprite_inside_a_rounded_clip_keeps_moving() {
+        let bounds = shape().bounds;
+        let sprite = crate::MonochromeSprite {
+            order: 0,
+            animation: crate::SpriteAnimationId::NONE,
+            tile: crate::AtlasTile {
+                texture_id: crate::AtlasTextureId {
+                    index: 0,
+                    kind: crate::AtlasTextureKind::Monochrome,
+                },
+                tile_id: crate::TileId(0),
+                padding: 0,
+                bounds: Default::default(),
+            },
+            bounds,
+            content_mask: crate::ContentMask { bounds },
+            color: crate::red(),
+            transformation: crate::TransformationMatrix::unit(),
+        };
+        let spin = crate::scene::SpriteAnimation::new(
+            crate::TimedTransformation::rotation(
+                std::time::Duration::from_secs(1),
+                Default::default(),
+            ),
+            Default::default(),
+            1.,
+        );
+        let mut scene = Scene::default();
+        record(&mut scene, ClipOperation::Begin(shape()));
+        scene.insert_animated_sprite(sprite, spin);
+        record(&mut scene, ClipOperation::End);
+        scene.finish();
+        assert!(
+            scene.monochrome_sprites.is_empty(),
+            "the sprite is in the clip"
+        );
+
+        scene.advance_animations(std::time::Duration::from_millis(250));
+        let clip = scene
+            .layers
+            .frames
+            .iter()
+            .find(|frame| frame.tile_size == 0)
+            .and_then(|frame| frame.content.scene())
+            .expect("the clip's scene");
+        assert_ne!(
+            clip.monochrome_sprites[0].transformation,
+            crate::TransformationMatrix::unit(),
+            "a quarter turn in, the sprite has turned"
+        );
+    }
+
     #[cfg(feature = "test-support")]
     #[test]
     fn clipped_native_views_preserve_placements_and_draw_each_hole_once() {
