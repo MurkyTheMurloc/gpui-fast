@@ -107,6 +107,7 @@ impl FrameHost for WgpuRendererCore {
     }
 
     fn reserve_instance_data(&mut self, size: u64) -> Result<()> {
+        crate::wgpu_renderer::WgpuRendererCore::note_instance_data(self, size);
         if size > self.instance_data_capacity {
             self.grow_instance_data(size)?;
         }

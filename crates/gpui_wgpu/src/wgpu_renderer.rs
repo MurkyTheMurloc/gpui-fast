@@ -2287,6 +2287,10 @@ impl WgpuRendererCore {
         if let Some(submission) =
             crate::fast::frame::record_frame(self, scene, frame_view, size, clear_color)?
         {
+            // The fast path noted its instance data in `reserve_instance_data`.
+            let now = self.frame_time;
+            self.resources_mut().release_targets_idle_at(now);
+            self.settle_instance_data(0, now);
             return Ok(submission);
         }
         let mut instance_offset = 0;
@@ -3352,11 +3356,16 @@ impl WgpuRendererCore {
         Ok(())
     }
 
+    /// Counts `used` bytes of instance data towards the peak `settle_instance_data` keeps.
+    pub(crate) fn note_instance_data(&mut self, used: u64) {
+        self.instance_data_peak = self.instance_data_peak.max(used);
+    }
+
     /// Shrinks the instance data once every frame over the last `INSTANCE_DATA_SETTLE` has
     /// needed under a quarter of it. `used` is what the frame just submitted wrote, and the
     /// new capacity keeps twice the peak so the next busy frame does not grow it straight back.
     fn settle_instance_data(&mut self, used: u64, now: Instant) {
-        self.instance_data_peak = self.instance_data_peak.max(used);
+        self.note_instance_data(used);
         if now.duration_since(self.instance_data_window) < INSTANCE_DATA_SETTLE {
             return;
         }
