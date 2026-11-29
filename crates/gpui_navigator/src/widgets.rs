@@ -687,7 +687,8 @@ impl RouterLink {
     }
 
     /// Build the link element with the given context
-    pub fn build<V: 'static>(self, cx: &mut Context<'_, V>) -> Div {
+    #[must_use]
+    pub fn build<V: 'static>(self, cx: &Context<'_, V>) -> Div {
         let path = self.path.clone();
         let current_path = Navigator::current_path(cx);
         let is_active = is_link_active(&current_path, &path, self.active_match);
@@ -719,7 +720,7 @@ impl RouterLink {
 ///
 /// For more control (custom children, styling), use [`RouterLink`] directly.
 pub fn router_link<V: 'static>(
-    cx: &mut Context<'_, V>,
+    cx: &Context<'_, V>,
     path: impl Into<SharedString>,
     label: impl Into<SharedString>,
 ) -> Div {

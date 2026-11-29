@@ -5,7 +5,7 @@
 //! use gpui::*;
 //! use gpui_navigator::{bind_navigation_keys, init_router, on_route_change, Route};
 //!
-//! Application::new().run(|cx: &mut App| {
+//! gpui_platform::application().run(|cx: &mut App| {
 //!     init_router(cx, |router| {
 //!         router.add_route(Route::view("/", || div().into_any_element()));
 //!     });

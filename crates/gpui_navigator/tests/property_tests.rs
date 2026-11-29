@@ -2,15 +2,6 @@
 //! a pattern and matching it back gives the same parameters, query strings
 //! never affect matching, and the match stack agrees with `Route::matches`.
 
-#[cfg(all(
-    feature = "gpui-fast",
-    not(feature = "gpui-02"),
-    not(feature = "gpui-pre")
-))]
-extern crate gpui_fast as gpui;
-#[cfg(all(feature = "gpui-pre", not(feature = "gpui-02")))]
-extern crate gpui_pre as gpui;
-
 use gpui::{div, IntoElement};
 use gpui_navigator::*;
 use proptest::prelude::*;

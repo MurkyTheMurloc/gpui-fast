@@ -7,8 +7,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, size, App, AppContext, Application, Bounds, Entity, FontWeight, Global,
-    MouseButton, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, px, rgb, size, App, AppContext, Bounds, Entity, FontWeight, Global, MouseButton,
+    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_navigator::{
     guard_fn, init_router, AuthGuard, NavigationAction, Navigator, PermissionGuard, RoleGuard,
@@ -46,7 +46,7 @@ impl AppState {
 fn main() {
     env_logger::init();
 
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         cx.set_global(AppState::new());
         setup_routes(cx);
 

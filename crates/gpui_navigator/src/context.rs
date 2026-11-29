@@ -1631,7 +1631,6 @@ fn run_optional_navigation(
     result
 }
 
-#[cfg(feature = "gpui-fast")]
 thread_local! {
     /// The views that drew routed content since the last navigation.
     static ROUTED_VIEWS: RefCell<std::collections::HashSet<gpui::EntityId>> =
@@ -1641,30 +1640,22 @@ thread_local! {
 /// Notes that the view `view` drew routed content, so the next navigation
 /// draws it again. Kept outside the router global: writing a global while
 /// drawing makes retained-mode GPUI rebuild every view that reads it.
-#[cfg(feature = "gpui-fast")]
 pub fn note_routed_view(view: gpui::EntityId) {
     ROUTED_VIEWS.with(|views| views.borrow_mut().insert(view));
 }
 
-/// Every backend but `gpui-fast` draws a navigation with `refresh_windows`.
-#[cfg(not(feature = "gpui-fast"))]
-pub const fn note_routed_view(_view: gpui::EntityId) {}
-
 /// Draws what a navigation changed.
 ///
-/// Under retained-mode GPUI (`gpui-fast`) `refresh_windows` rebuilds every
+/// Under retained-mode GPUI `refresh_windows` rebuilds every
 /// view of every window. The views that read the router are already marked
 /// changed by the navigation's write to it; they only need their windows
 /// drawn, which notifying the views that drew routed content does. A window
 /// that reads the router without drawing an outlet, a `RouterView` or a
 /// `router_link` is not drawn by a navigation then.
 fn redraw_routed_views(cx: &mut App) {
-    #[cfg(feature = "gpui-fast")]
     for view in ROUTED_VIEWS.with(|views| std::mem::take(&mut *views.borrow_mut())) {
         cx.notify(view);
     }
-    #[cfg(not(feature = "gpui-fast"))]
-    cx.refresh_windows();
 }
 
 /// Spawn the pending navigation's async guards on the foreground executor and
@@ -1675,7 +1666,7 @@ fn drive_pending_navigation(cx: &App) {
     };
     cx.spawn(async move |cx| {
         let action = future.await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             let result = cx.update_global::<GlobalRouter, _>(|router, cx| {
                 router.resume_pending(id, action, cx)
             });

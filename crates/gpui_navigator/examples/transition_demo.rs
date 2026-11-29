@@ -4,8 +4,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, relative, rgb, size, App, AppContext, Application, Bounds, Entity, FontWeight,
-    MouseButton, Rgba, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, px, relative, rgb, size, App, AppContext, Bounds, Entity, FontWeight, MouseButton, Rgba,
+    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_navigator::{info_log, init_router, Navigator, Route, RouterOutlet, Transition};
 
@@ -13,7 +13,7 @@ fn main() {
     env_logger::init();
     info_log!("Starting transition demo with logging enabled");
 
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         // Initialize router with routes
         init_router(cx, |router| {
             router.add_route(

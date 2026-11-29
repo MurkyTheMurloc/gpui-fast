@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, size, App, AppContext, Application, Bounds, Entity, FontWeight, Global,
-    MouseButton, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, px, rgb, size, App, AppContext, Bounds, Entity, FontWeight, Global, MouseButton,
+    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_navigator::{
     init_router, middleware_fn, NavigationRequest, Navigator, Route, RouteMiddleware, RouterOutlet,
@@ -252,7 +252,7 @@ fn setup_routes(log: &MiddlewareLog, cx: &mut App) {
 fn main() {
     env_logger::init();
 
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         let log = MiddlewareLog::new();
         cx.set_global(log.clone());
         setup_routes(&log, cx);

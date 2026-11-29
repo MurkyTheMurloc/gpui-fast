@@ -3,15 +3,6 @@
 //! Run with `cargo bench --bench resolve`. Uses only `std`, so it adds no
 //! dependencies; numbers are rough wall-clock averages.
 
-#[cfg(all(
-    feature = "gpui-fast",
-    not(feature = "gpui-02"),
-    not(feature = "gpui-pre")
-))]
-extern crate gpui_fast as gpui;
-#[cfg(all(feature = "gpui-pre", not(feature = "gpui-02")))]
-extern crate gpui_pre as gpui;
-
 use gpui::{div, IntoElement};
 use gpui_navigator::{resolve_match_stack, Route};
 use std::hint::black_box;

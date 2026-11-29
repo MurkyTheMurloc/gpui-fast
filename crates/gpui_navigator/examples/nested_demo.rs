@@ -6,16 +6,16 @@
 #![allow(clippy::needless_pass_by_ref_mut)]
 
 use gpui::{
-    div, px, rgb, size, App, AppContext, Application, Bounds, Context, ElementId, Entity,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Styled, TitlebarOptions,
-    Window, WindowBounds, WindowOptions,
+    div, px, rgb, size, App, AppContext, Bounds, Context, ElementId, Entity, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, Styled, TitlebarOptions, Window, WindowBounds,
+    WindowOptions,
 };
 use gpui_navigator::{init_router, Navigator, Route, RouterOutlet, Transition};
 
 fn main() {
     env_logger::init();
 
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         // Initialize router with nested route structure
         init_router(cx, |router| {
             // Root route

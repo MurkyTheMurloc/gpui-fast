@@ -5,16 +5,6 @@
 //! keyed state, animations, mouse events), so they are run against every
 //! supported backend in CI.
 
-// Alias the selected GPUI backend to `gpui`, as the library does.
-#[cfg(all(
-    feature = "gpui-fast",
-    not(feature = "gpui-02"),
-    not(feature = "gpui-pre")
-))]
-extern crate gpui_fast as gpui;
-#[cfg(all(feature = "gpui-pre", not(feature = "gpui-02")))]
-extern crate gpui_pre as gpui;
-
 use gpui::{
     div, px, size, Context, InteractiveElement, IntoElement, Modifiers, ParentElement, Render,
     Styled, TestAppContext, VisualTestContext, Window,
@@ -271,10 +261,8 @@ fn test_router_link_click_navigates(cx: &mut TestAppContext) {
 }
 
 /// A view beside the routed content that counts how often it is rendered.
-#[cfg(feature = "gpui-fast")]
 struct Counted(Arc<AtomicUsize>);
 
-#[cfg(feature = "gpui-fast")]
 impl Render for Counted {
     fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -283,10 +271,8 @@ impl Render for Counted {
 }
 
 /// Root view with a view that reads nothing of the router beside the routed content.
-#[cfg(feature = "gpui-fast")]
 struct SplitShell(gpui::Entity<Counted>);
 
-#[cfg(feature = "gpui-fast")]
 impl Render for SplitShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         div().child(self.0.clone()).child(router_view(window, cx))
@@ -295,7 +281,6 @@ impl Render for SplitShell {
 
 /// Retained-mode GPUI rebuilds every view of every window after
 /// `refresh_windows`. A navigation draws only what reads the router.
-#[cfg(feature = "gpui-fast")]
 #[gpui::test]
 fn test_navigation_leaves_views_that_do_not_read_the_router_alone(cx: &mut TestAppContext) {
     use gpui::AppContext as _;

@@ -17,8 +17,7 @@
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, size, App, Application, Bounds, Context, SharedString, Window, WindowBounds,
-    WindowOptions,
+    div, px, rgb, size, App, Bounds, Context, SharedString, Window, WindowBounds, WindowOptions,
 };
 use gpui_navigator::{
     async_guard_fn, bind_navigation_keys, init_router, on_route_change, router_debug_panel,
@@ -67,7 +66,7 @@ impl IntoRoute for AppRoute {
 fn main() {
     env_logger::init();
 
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         init_router(cx, |router| {
             router.add_route(Route::view("/", home_page).transition(Transition::fade(150)));
             router.add_route(Route::new("/projects", |_, cx, _| projects_page(cx)));

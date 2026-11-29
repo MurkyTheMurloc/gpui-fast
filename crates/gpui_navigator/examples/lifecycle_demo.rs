@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, size, App, AppContext, Application, Bounds, Entity, FontWeight, Global,
-    MouseButton, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, px, rgb, size, App, AppContext, Bounds, Entity, FontWeight, Global, MouseButton,
+    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_navigator::{
     init_router, NavigationAction, NavigationRequest, Navigator, Route, RouteLifecycle,
@@ -121,7 +121,7 @@ impl RouteLifecycle for PreviewLifecycle {
 fn main() {
     env_logger::init();
 
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         let state = Arc::new(LifecycleState::new());
         cx.set_global(LifecycleState::new());
 

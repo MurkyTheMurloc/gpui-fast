@@ -6,8 +6,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, relative, rgb, size, App, AppContext, Application, Bounds, Div, Entity, FontWeight,
-    Rgba, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, px, relative, rgb, size, App, AppContext, Bounds, Div, Entity, FontWeight, Rgba,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_navigator::{
     init_router, Navigator, Route, RouteParams, RouterLink, RouterOutlet, Transition,
@@ -16,7 +16,7 @@ use gpui_navigator::{
 fn main() {
     env_logger::init();
 
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         // Initialize router
         init_router(cx, |router| {
             router.add_route(
