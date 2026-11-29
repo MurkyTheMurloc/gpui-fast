@@ -2293,6 +2293,7 @@ impl WgpuRendererCore {
             self.settle_instance_data(0, now);
             return Ok(submission);
         }
+        crate::fast::bind_groups::BindGroupCache::begin_frame(&mut self.fast_frame.bind_groups);
         let mut instance_offset = 0;
         let filtered = !(scene.backdrops.is_empty() && scene.effects.is_empty())
             && !self.uses_webgl_instance_data;
@@ -2842,22 +2843,14 @@ impl WgpuRendererCore {
         texture_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         let resources = self.resources();
-        resources
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &resources.bind_group_layouts.texture,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(texture_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
-                    },
-                ],
-            })
+        crate::fast::bind_groups::BindGroupCache::texture(
+            &self.fast_frame.bind_groups,
+            &resources.device,
+            &resources.bind_group_layouts.texture,
+            &resources.atlas_sampler,
+            label,
+            texture_view,
+        )
     }
 
     fn prepare_texture_bind_groups(&mut self, scene: &Scene) {
@@ -2879,8 +2872,8 @@ impl WgpuRendererCore {
             .retain(|texture_id, _| texture_ids.contains(texture_id));
 
         for texture_id in texture_ids {
-            // A dynamic texture's id never reaches the atlas. ponytail: rebuilt every frame like
-            // the fast path's `polychrome_bind_group`, since its view can change under one id.
+            // A dynamic texture's id never reaches the atlas. Its view can change under one id, so
+            // its bind group is looked up by view, in the frame's bind group cache.
             if let Some(id) = gpui::DynamicTextureId::from_atlas_texture_id(texture_id) {
                 let Some(view) = crate::fast::dynamic_textures::TextureStore::view(
                     &self.fast_dynamic_textures,
