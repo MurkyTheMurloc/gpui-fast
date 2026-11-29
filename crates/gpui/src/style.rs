@@ -856,7 +856,7 @@ impl Style {
                 None => Hsla::default(),
             };
             border_color.a = 0.;
-            window.paint_quad(
+            window.paint_smoothed_quad(
                 quad(
                     bounds,
                     corner_radii,
@@ -864,8 +864,8 @@ impl Style {
                     Edges::default(),
                     border_color,
                     self.border_style,
-                )
-                .corner_smoothing(smoothing),
+                ),
+                smoothing,
             );
         }
 
@@ -877,7 +877,7 @@ impl Style {
             let border_widths = self.border_widths.to_pixels(rem_size);
             let mut background = self.border_color.unwrap_or_default();
             background.a = 0.;
-            window.paint_quad(
+            window.paint_smoothed_quad(
                 quad(
                     bounds,
                     corner_radii,
@@ -885,8 +885,8 @@ impl Style {
                     border_widths,
                     self.border_color.unwrap_or_default(),
                     self.border_style,
-                )
-                .corner_smoothing(smoothing),
+                ),
+                smoothing,
             );
         }
 
@@ -1695,5 +1695,46 @@ mod tests {
             Some(FontWeight::SEMIBOLD),
             style.text_style().unwrap().font_weight
         );
+    }
+
+    #[crate::test]
+    fn a_smoothed_div_paints_smoothed_quads(cx: &mut crate::TestAppContext) {
+        use crate::{
+            AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
+            div,
+        };
+
+        struct Card;
+        impl Render for Card {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    div()
+                        .size(px(40.))
+                        .rounded(px(10.))
+                        .corner_smoothing(0.6)
+                        .bg(red())
+                        .border_1()
+                        .border_color(blue()),
+                )
+            }
+        }
+
+        let window = cx.add_window(|_, _| Card);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            // The border may be split into several quads; each rounded one keeps the smoothing.
+            let rounded: Vec<_> = window
+                .rendered_frame
+                .scene
+                .quads
+                .iter()
+                .filter(|quad| quad.corner_radii.top_left.0 > 0.)
+                .collect();
+            assert!(!rounded.is_empty());
+            for quad in rounded {
+                assert_eq!(quad.corner_smoothing, 0.6);
+            }
+        })
+        .unwrap();
     }
 }
