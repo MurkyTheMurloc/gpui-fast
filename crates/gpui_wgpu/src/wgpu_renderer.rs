@@ -2878,7 +2878,10 @@ impl WgpuRendererCore {
             // A dynamic texture's id never reaches the atlas. ponytail: rebuilt every frame like
             // the fast path's `polychrome_bind_group`, since its view can change under one id.
             if let Some(id) = gpui::DynamicTextureId::from_atlas_texture_id(texture_id) {
-                let Some(view) = self.fast_dynamic_textures.view(id) else {
+                let Some(view) = crate::fast::dynamic_textures::TextureStore::view(
+                    &self.fast_dynamic_textures,
+                    id,
+                ) else {
                     self.resources_mut()
                         .atlas_texture_bind_groups
                         .remove(&texture_id);
