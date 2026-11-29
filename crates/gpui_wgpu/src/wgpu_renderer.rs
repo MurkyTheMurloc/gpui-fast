@@ -1470,8 +1470,9 @@ impl WgpuRendererCore {
     /// A bounds rectangle as a scissor for a target shrunk by the given factor.
     fn scissor(&self, bounds: Bounds<ScaledPixels>, shrink: u32) -> [u32; 4] {
         let shrink = shrink as f32;
-        let width = (self.frame_size.0 as f32 / shrink).floor();
-        let height = (self.frame_size.1 as f32 / shrink).floor();
+        // Matches the target's size, which `Scratch::new` keeps at least one texel.
+        let width = (self.frame_size.0 as f32 / shrink).floor().max(1.);
+        let height = (self.frame_size.1 as f32 / shrink).floor().max(1.);
         let left = (bounds.origin.x.0 / shrink).floor().clamp(0., width);
         let top = (bounds.origin.y.0 / shrink).floor().clamp(0., height);
         let right = ((bounds.origin.x.0 + bounds.size.width.0) / shrink)
@@ -1500,10 +1501,15 @@ impl WgpuRendererCore {
     ) {
         let width = self.frame_size.0 as f32;
         let height = self.frame_size.1 as f32;
-        let left = bounds.origin.x.0.max(0.).min(width);
-        let top = bounds.origin.y.0.max(0.).min(height);
-        let right = (bounds.origin.x.0 + bounds.size.width.0).max(0.).min(width);
+        // Every pixel the bounds touch, including a partly covered last column and row.
+        let left = bounds.origin.x.0.floor().max(0.).min(width);
+        let top = bounds.origin.y.0.floor().max(0.).min(height);
+        let right = (bounds.origin.x.0 + bounds.size.width.0)
+            .ceil()
+            .max(0.)
+            .min(width);
         let bottom = (bounds.origin.y.0 + bounds.size.height.0)
+            .ceil()
             .max(0.)
             .min(height);
         if right <= left || bottom <= top {
@@ -2287,8 +2293,13 @@ impl WgpuRendererCore {
         if let Some(submission) =
             crate::fast::frame::record_frame(self, scene, frame_view, size, clear_color)?
         {
+            // The fast path noted its instance data in `reserve_instance_data`.
+            let now = self.frame_time;
+            self.resources_mut().release_targets_idle_at(now);
+            self.settle_instance_data(0, now);
             return Ok(submission);
         }
+        crate::fast::bind_groups::BindGroupCache::begin_frame(&mut self.fast_frame.bind_groups);
         let mut instance_offset = 0;
         let filtered = !(scene.backdrops.is_empty() && scene.effects.is_empty())
             && !self.uses_webgl_instance_data;
@@ -2838,22 +2849,14 @@ impl WgpuRendererCore {
         texture_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         let resources = self.resources();
-        resources
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &resources.bind_group_layouts.texture,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(texture_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
-                    },
-                ],
-            })
+        crate::fast::bind_groups::BindGroupCache::texture(
+            &self.fast_frame.bind_groups,
+            &resources.device,
+            &resources.bind_group_layouts.texture,
+            &resources.atlas_sampler,
+            label,
+            texture_view,
+        )
     }
 
     fn prepare_texture_bind_groups(&mut self, scene: &Scene) {
@@ -2875,8 +2878,8 @@ impl WgpuRendererCore {
             .retain(|texture_id, _| texture_ids.contains(texture_id));
 
         for texture_id in texture_ids {
-            // A dynamic texture's id never reaches the atlas. ponytail: rebuilt every frame like
-            // the fast path's `polychrome_bind_group`, since its view can change under one id.
+            // A dynamic texture's id never reaches the atlas. Its view can change under one id, so
+            // its bind group is looked up by view, in the frame's bind group cache.
             if let Some(id) = gpui::DynamicTextureId::from_atlas_texture_id(texture_id) {
                 let Some(view) = crate::fast::dynamic_textures::TextureStore::view(
                     &self.fast_dynamic_textures,
@@ -3352,11 +3355,16 @@ impl WgpuRendererCore {
         Ok(())
     }
 
+    /// Counts `used` bytes of instance data towards the peak `settle_instance_data` keeps.
+    pub(crate) fn note_instance_data(&mut self, used: u64) {
+        self.instance_data_peak = self.instance_data_peak.max(used);
+    }
+
     /// Shrinks the instance data once every frame over the last `INSTANCE_DATA_SETTLE` has
     /// needed under a quarter of it. `used` is what the frame just submitted wrote, and the
     /// new capacity keeps twice the peak so the next busy frame does not grow it straight back.
     fn settle_instance_data(&mut self, used: u64, now: Instant) {
-        self.instance_data_peak = self.instance_data_peak.max(used);
+        self.note_instance_data(used);
         if now.duration_since(self.instance_data_window) < INSTANCE_DATA_SETTLE {
             return;
         }
@@ -3486,6 +3494,8 @@ impl WgpuRenderer {
         let Some(core) = self.core_mut() else {
             return;
         };
+        // The scroll layers' tiles too: rasterized again on the next scroll, not held while idle.
+        crate::fast::layers::TileCache::clear(&mut core.fast_frame.layers);
         let resources = &mut core.resources;
         resources.release_targets_idle_at(Instant::now());
         // A dropped texture is only freed when the device is next maintained, which a frame

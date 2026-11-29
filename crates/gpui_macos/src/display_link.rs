@@ -414,10 +414,6 @@ impl WindowFrameSource {
 
     /// Returns a handle that asks for a frame from any thread, the way a vsync tick does. Asking
     /// after the source is gone does nothing.
-    #[allow(
-        dead_code,
-        reason = "sonora's off-thread frame waker; nothing calls `set_frame_waker` yet"
-    )]
     pub fn waker(&self) -> FrameWaker {
         FrameWaker(self.frame_requests.clone())
     }
@@ -431,10 +427,6 @@ impl WindowFrameSource {
 }
 
 /// Asks a window for a frame from any thread. See [`WindowFrameSource::waker`].
-#[allow(
-    dead_code,
-    reason = "sonora's off-thread frame waker; nothing calls `set_frame_waker` yet"
-)]
 pub struct FrameWaker(DispatchRetained<DispatchSource>);
 
 // SAFETY: dispatch sources are thread safe, and `dispatch_source_merge_data` may be called from
@@ -442,10 +434,6 @@ pub struct FrameWaker(DispatchRetained<DispatchSource>);
 unsafe impl Send for FrameWaker {}
 unsafe impl Sync for FrameWaker {}
 
-#[allow(
-    dead_code,
-    reason = "sonora's off-thread frame waker; nothing calls `set_frame_waker` yet"
-)]
 impl FrameWaker {
     pub fn wake(&self) {
         self.0.merge_data(1);

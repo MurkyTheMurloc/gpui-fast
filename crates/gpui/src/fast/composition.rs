@@ -490,6 +490,8 @@ impl Scene {
             && self.polychrome_sprites.is_empty()
             && self.surfaces.is_empty()
             && self.native_views.is_empty()
+            && self.backdrops.is_empty()
+            && self.shaders.is_empty()
     }
 
     /// Replays a range as a self-contained scene, restoring any layers that
@@ -2641,5 +2643,13 @@ pub(crate) mod tests {
             "the view around it is drawn from last frame"
         );
         assert_eq!(again, first, "the button keeps its surface");
+    }
+
+    #[test]
+    fn a_scene_of_only_a_backdrop_is_not_empty() {
+        let mut scene = Scene::default();
+        assert!(scene.is_empty());
+        scene.backdrops.push(crate::Backdrop::default());
+        assert!(!scene.is_empty());
     }
 }

@@ -483,7 +483,13 @@ where
     /// existing bounds that intersect with the new bounds.
     pub fn insert(&mut self, new_bounds: Bounds<U>) -> u32 {
         if self.replaying {
-            if let Some(ordering) = self.replay(&new_bounds) {
+            // The previous fill raised a barrier before this insert that this fill has not: the
+            // orderings it handed out from here on stood on that barrier's floor.
+            let skipped_barrier = self
+                .previous_barriers
+                .get(self.barriers.len())
+                .is_some_and(|&(inserted, _)| inserted <= self.recorded.len());
+            if !skipped_barrier && let Some(ordering) = self.replay(&new_bounds) {
                 self.recorded.push((new_bounds, ordering));
                 self.highest = self.highest.max(ordering);
                 return ordering;
@@ -651,6 +657,25 @@ mod tests {
     use super::{BoundsTree, CELL_SIZE, CHANGED_CELLS, MAX_CELLS_PER_AXIS};
     use crate::{Bounds, Point, Size};
     use rand::{Rng, SeedableRng};
+
+    #[test]
+    fn a_barrier_gone_since_last_frame_no_longer_lifts_what_follows() {
+        let square = |x: f32| Bounds {
+            origin: Point { x, y: 0. },
+            size: Size {
+                width: 10.,
+                height: 10.,
+            },
+        };
+        let mut tree = BoundsTree::<f32>::default();
+        assert_eq!(tree.insert(square(0.)), 1);
+        tree.barrier();
+        assert_eq!(tree.insert(square(100.)), 3);
+
+        tree.clear();
+        assert_eq!(tree.insert(square(0.)), 1);
+        assert_eq!(tree.insert(square(100.)), 1);
+    }
 
     #[test]
     fn test_insert() {

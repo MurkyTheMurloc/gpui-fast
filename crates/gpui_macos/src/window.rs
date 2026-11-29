@@ -917,10 +917,13 @@ impl MacWindowState {
                     return;
                 };
                 let data = self.native_view.as_ptr() as *mut c_void;
-                frame_source
-                    .get_or_insert_with(|| WindowFrameSource::new(data, step))
-                    .start(display_id)
-                    .log_err();
+                let frame_source =
+                    frame_source.get_or_insert_with(|| WindowFrameSource::new(data, step));
+                // A tick `step` skips while the GPU is behind is asked for again once it catches
+                // up, rather than at the next tick.
+                let waker = frame_source.waker();
+                self.renderer.set_frame_waker(move || waker.wake());
+                frame_source.start(display_id).log_err();
             }
         }
     }

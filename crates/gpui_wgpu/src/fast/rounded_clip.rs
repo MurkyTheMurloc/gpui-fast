@@ -3,6 +3,8 @@
 //! Every colour pipeline evaluates its stack of padding edges. A disabled
 //! binding keeps ordinary frames on the same pipelines without mask passes.
 
+use std::cell::{Cell, RefCell};
+
 use gpui::{AtlasTextureId, LayerFrame, Scene};
 /// Three RGBA32Float texels per padding edge: bounds, horizontal radii and
 /// vertical radii. Texture transport also works on WebGL without storage buffers.
@@ -89,19 +91,29 @@ impl Bindings {
             ],
         });
         let dummy = texture(device, wgpu::TextureFormat::Rgba8Unorm, 1, 1);
+        // Zeroed at creation: no clips.
+        let flags = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rounded_clip_flags"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
         let unmasked = bind(
             device,
             &layout,
             &dummy.create_view(&Default::default()),
-            &[0; 4],
+            &flags,
         );
         Self { layout, unmasked }
     }
 
+    /// The bind group holding `sets`, and the alignment of its rows of flags. Written into the
+    /// next slot of `pool`, which is only reallocated when the frame's clips outgrow it.
     pub(crate) fn clip_sets(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        pool: &ClipPool,
         sets: &[Vec<Clip>],
     ) -> (wgpu::BindGroup, u32) {
         let alignment = device.limits().min_uniform_buffer_offset_alignment.max(16);
@@ -115,15 +127,59 @@ impl Bindings {
             row[1] = start;
             flags.extend(row);
         }
-        let texels = all.len() as u32 * 3;
-        let width = texels.min(device.limits().max_texture_dimension_2d).max(1);
-        let height = texels.div_ceil(width).max(1);
-        let data_texture = texture(device, wgpu::TextureFormat::Rgba32Float, width, height);
+        let texels = (all.len() as u32 * 3).max(1);
+        let flags_size = std::mem::size_of_val(flags.as_slice()) as u64;
+
+        let mut slots = pool.slots.borrow_mut();
+        let index = pool.next.replace(pool.next.get() + 1);
+        let fits = |slot: &ClipSlot| {
+            let size = slot.texture.size();
+            size.width * size.height >= texels && slot.flags.size() >= flags_size
+        };
+        if slots.get(index).is_none_or(|slot| !fits(slot)) {
+            let width = texels
+                .next_power_of_two()
+                .min(device.limits().max_texture_dimension_2d);
+            let texture = texture(
+                device,
+                wgpu::TextureFormat::Rgba32Float,
+                width,
+                texels.div_ceil(width),
+            );
+            let flags = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("rounded_clip_flags"),
+                size: flags_size.next_power_of_two(),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = bind(
+                device,
+                &self.layout,
+                &texture.create_view(&Default::default()),
+                &flags,
+            );
+            let slot = ClipSlot {
+                texture,
+                flags,
+                bind_group,
+            };
+            if index < slots.len() {
+                slots[index] = slot;
+            } else {
+                slots.push(slot);
+            }
+        }
+        let slot = &slots[index];
+
+        // A slot is written again only by a later frame: queue writes land before the
+        // submission that follows them, after the earlier frames that read the slot.
+        let width = slot.texture.size().width;
+        let rows = texels.div_ceil(width);
         let mut data = bytemuck::cast_slice::<Clip, u8>(&all).to_vec();
-        data.resize((width * height * 16) as usize, 0);
+        data.resize((width * rows * 16) as usize, 0);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &data_texture,
+                texture: &slot.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -134,17 +190,36 @@ impl Bindings {
                 bytes_per_row: Some(width * 16),
                 rows_per_image: None,
             },
-            data_texture.size(),
+            wgpu::Extent3d {
+                width,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
         );
-        (
-            bind(
-                device,
-                &self.layout,
-                &data_texture.create_view(&Default::default()),
-                &flags,
-            ),
-            alignment,
-        )
+        queue.write_buffer(&slot.flags, 0, bytemuck::cast_slice(&flags));
+        (slot.bind_group.clone(), alignment)
+    }
+}
+
+/// The clip data of the draws of a frame, kept from frame to frame: the frame's first draw
+/// with rounded clips writes the first slot, the next one the second, and so on.
+// ponytail: slots are never dropped, so the pool holds the most draws with clips any frame
+// had; trim it in `begin_frame` if that ever matters.
+#[derive(Default)]
+pub(crate) struct ClipPool {
+    slots: RefCell<Vec<ClipSlot>>,
+    next: Cell<usize>,
+}
+
+struct ClipSlot {
+    texture: wgpu::Texture,
+    flags: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+impl ClipPool {
+    pub(crate) fn begin_frame(&mut self) {
+        self.next.set(0);
     }
 }
 
@@ -152,20 +227,8 @@ fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     view: &wgpu::TextureView,
-    values: &[u32],
+    flags: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
-    let flags = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("rounded_clip_flags"),
-        size: std::mem::size_of_val(values) as u64,
-        usage: wgpu::BufferUsages::UNIFORM,
-        mapped_at_creation: true,
-    });
-    flags
-        .slice(..)
-        .get_mapped_range_mut()
-        .expect("mapped at creation")
-        .copy_from_slice(bytemuck::cast_slice(values));
-    flags.unmap();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("rounded_clip_bind_group"),
         layout,
@@ -177,7 +240,7 @@ fn bind(
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &flags,
+                    buffer: flags,
                     offset: 0,
                     size: wgpu::BufferSize::new(16),
                 }),
@@ -371,7 +434,7 @@ fn fast_clip_subpixel(color: SubpixelSpriteFragmentOutput, position: vec2<f32>) 
 
 #[cfg(test)]
 mod tests {
-    use super::shader;
+    use super::{Bindings, Clip, ClipPool, shader};
 
     fn validate(source: &str, capabilities: naga::valid::Capabilities) {
         let module = naga::front::wgsl::parse_str(source).expect("rounded clip shader parses");
@@ -408,5 +471,38 @@ mod tests {
             &shader(&source),
             naga::valid::Capabilities::DUAL_SOURCE_BLENDING,
         );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn each_draw_of_a_frame_keeps_its_own_clips_and_the_next_frame_reuses_them() {
+        let Ok((context, _)) = crate::WgpuContext::create_headless() else {
+            eprintln!("skipped: no wgpu adapter");
+            return;
+        };
+        let (device, queue) = (&context.device, &context.queue);
+        let bindings = Bindings::new(device);
+        let mut pool = ClipPool::default();
+        let clip = |radius: f32| Clip {
+            bounds: [0., 0., 10., 10.],
+            horizontal: [radius; 4],
+            vertical: [radius; 4],
+        };
+        let draw =
+            |pool: &ClipPool, sets: &[Vec<Clip>]| bindings.clip_sets(device, queue, pool, sets).0;
+
+        pool.begin_frame();
+        let first = draw(&pool, &[vec![clip(1.)]]);
+        let second = draw(&pool, &[vec![clip(2.)]]);
+        assert_ne!(
+            first, second,
+            "two draws of one frame share their clip data"
+        );
+
+        pool.begin_frame();
+        assert_eq!(draw(&pool, &[vec![clip(3.)]]), first);
+        assert_eq!(draw(&pool, &[vec![clip(4.)]]), second);
+        // Outgrowing a slot replaces it.
+        assert_ne!(draw(&pool, &[vec![clip(5.); 64]]), second);
     }
 }
