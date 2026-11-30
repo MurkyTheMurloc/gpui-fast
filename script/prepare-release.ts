@@ -88,7 +88,7 @@ export function prepare(config: ReleaseConfig, version: string, dest = DEST): vo
     Object.assign(pkg, {
       name: fastName(name), version, publish: ["crates-io"],
       edition: workspace.package.edition, repository: config.repository,
-      homepage: config.homepage, readme: "README.md", license: "Apache-2.0",
+      readme: "README.md", license: "Apache-2.0",
       documentation: `https://docs.rs/${fastName(name)}/${version}/${name}/`,
       description: `${name}: GPUI with gpui-fast rendering and layout optimizations`,
       autoexamples: false, autobenches: false, autotests: false,
