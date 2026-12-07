@@ -176,6 +176,9 @@ pub(crate) struct SceneClips {
     /// The bounds trees `compile` orders the clip scenes with, kept from one
     /// frame to the next so each is replayed rather than built from scratch.
     pub(crate) trees: super::rounded_clip_scene::ClipTrees,
+    /// Cleared scenes whose buffers `compile` builds the next clip scenes in,
+    /// so a repainted clip doesn't grow its vectors from nothing every frame.
+    pub(crate) spare: Vec<Scene>,
 }
 
 impl SceneClips {
@@ -202,6 +205,7 @@ pub(crate) fn clear(scene: &mut Scene) {
     scene.fast_rounded_clip.scopes.clear();
     scene.fast_rounded_clip.active.clear();
     scene.fast_rounded_clip.compiled = false;
+    super::rounded_clip_scene::recycle_clips(scene);
 }
 
 /// The continuation paints descendants; the element's own border and drop
@@ -655,5 +659,46 @@ mod tests {
         assert_eq!(target.fast_rounded_clip.scopes.capacity(), 0);
         assert_eq!(target.fast_rounded_clip.active.capacity(), 0);
         assert_eq!(SceneClips::default().scopes.capacity(), 0);
+    }
+
+    #[test]
+    fn a_repainted_rounded_clip_reuses_last_frames_scene_buffers() {
+        fn paint(scene: &mut Scene) {
+            record(scene, ClipOperation::Begin(shape()));
+            scene.insert_primitive(quad());
+            record(scene, ClipOperation::End);
+            scene.insert_primitive(quad());
+            scene.finish();
+        }
+        // The quad buffers of the root and the clip's scene, which `compile` builds.
+        fn quad_buffers(scene: &mut Scene) -> Vec<*const Quad> {
+            let mut buffers = vec![scene.quads.as_ptr()];
+            for frame in &mut scene.layers.frames {
+                if frame.tile_size == 0
+                    && let Some(clip) = frame.content.scene_mut()
+                    && !clip.quads.is_empty()
+                {
+                    buffers.push(clip.quads.as_ptr());
+                }
+            }
+            buffers
+        }
+        let mut scene = Scene::default();
+        record(&mut scene, ClipOperation::Begin(shape()));
+        scene.insert_primitive(quad());
+        record(&mut scene, ClipOperation::End);
+        scene.insert_primitive(quad());
+        let mut first = vec![scene.quads.as_ptr()];
+        scene.finish();
+        first.extend(quad_buffers(&mut scene));
+        assert_eq!(first.len(), 3, "the painted stream, the root and the clip");
+
+        scene.clear();
+        paint(&mut scene);
+        let second = quad_buffers(&mut scene);
+        assert_eq!(second.len(), 2);
+        for buffer in second {
+            assert!(first.contains(&buffer), "a buffer the first frame had");
+        }
     }
 }
