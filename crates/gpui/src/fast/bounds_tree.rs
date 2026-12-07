@@ -564,12 +564,17 @@ where
     /// rectangle and walk the tree for nothing.
     pub fn barrier(&mut self) -> u32 {
         self.floor = self.highest.max(self.floor) + 1;
-        let barrier = (self.recorded.len(), self.floor);
-        if self.replaying && self.previous_barriers.get(self.barriers.len()) != Some(&barrier) {
+        // Replay stays on only where the previous fill raised this barrier: at the same floor,
+        // after the bounds `previous_cursor` has reached, which a resync may have moved off
+        // `recorded.len()`.
+        if self.replaying
+            && self.previous_barriers.get(self.barriers.len())
+                != Some(&(self.previous_cursor, self.floor))
+        {
             self.replaying = false;
             self.build_from_recorded();
         }
-        self.barriers.push(barrier);
+        self.barriers.push((self.recorded.len(), self.floor));
         self.floor
     }
 
@@ -590,11 +595,11 @@ where
         if self.replaying {
             // The previous fill raised a barrier before this insert that this fill has not: the
             // orderings it handed out from here on stood on that barrier's floor.
-            // Replay may have resynchronised past deleted bounds, so this insert stands where
-            // `previous_cursor` is in the previous fill, or further on.
-            let skipped_barrier = self.pending_barrier().is_some_and(|inserted| {
-                inserted <= self.previous_cursor.max(self.recorded.len())
-            });
+            // Replay may have resynchronised, so this insert stands where `previous_cursor` is
+            // in the previous fill.
+            let skipped_barrier = self
+                .pending_barrier()
+                .is_some_and(|inserted| inserted <= self.previous_cursor);
             if !skipped_barrier && let Some(ordering) = self.replay(&new_bounds) {
                 self.recorded.push((new_bounds, ordering));
                 self.highest = self.highest.max(ordering);
@@ -891,6 +896,121 @@ mod tests {
 
         tree.clear();
         assert_eq!(tree.insert(square(100.)), 1);
+    }
+
+    #[test]
+    fn bounds_inserted_before_a_barrier_do_not_let_replay_reuse_orderings_from_below_it() {
+        let square = |x: f32| Bounds {
+            origin: Point { x, y: 0. },
+            size: Size {
+                width: 10.,
+                height: 10.,
+            },
+        };
+        let mut tree = BoundsTree::<f32>::default();
+        assert_eq!(tree.insert(square(0.)), 1);
+        assert_eq!(tree.barrier(), 2);
+
+        // New bounds take the place of the first before the barrier, and the first comes after.
+        tree.clear();
+        assert_eq!(tree.insert(square(100.)), 1);
+        assert_eq!(tree.barrier(), 2);
+        assert_eq!(tree.insert(square(0.)), 3);
+        assert_eq!(tree.barrier(), 4);
+    }
+
+    #[test]
+    fn replay_resynchronised_before_a_barrier_reuses_nothing_from_below_it() {
+        let square = |x: f32| Bounds {
+            origin: Point { x, y: 0. },
+            size: Size {
+                width: 10.,
+                height: 10.,
+            },
+        };
+        let mut tree = BoundsTree::<f32>::default();
+        assert_eq!(tree.insert(square(0.)), 1);
+        assert_eq!(tree.insert(square(20.)), 1);
+        assert_eq!(tree.barrier(), 2);
+
+        tree.clear();
+        assert_eq!(tree.insert(square(100.)), 1);
+        assert_eq!(tree.insert(square(0.)), 1);
+        assert_eq!(tree.barrier(), 2);
+        assert_eq!(tree.insert(square(20.)), 3);
+    }
+
+    #[test]
+    fn replay_with_barriers_orders_as_from_scratch_across_edited_frames() {
+        use rand::{Rng, SeedableRng};
+        #[derive(Clone, Copy)]
+        enum Op {
+            Insert(Bounds<f32>),
+            Barrier,
+        }
+        for seed in 0..1000u64 {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+            // Mostly disjoint bounds, so replay reuses orderings rather than working them out.
+            let random_op = |rng: &mut rand::rngs::StdRng| {
+                if rng.random_range(0..8) == 0 {
+                    Op::Barrier
+                } else {
+                    Op::Insert(Bounds {
+                        origin: Point {
+                            x: rng.random_range(0..40) as f32 * 20.,
+                            y: rng.random_range(0..10) as f32 * 20.,
+                        },
+                        size: Size {
+                            width: if rng.random_range(0..6) == 0 { 35. } else { 15. },
+                            height: 15.,
+                        },
+                    })
+                }
+            };
+            let mut ops: Vec<Op> = (0..40).map(|_| random_op(&mut rng)).collect();
+            let mut tree = BoundsTree::<f32>::default();
+            for _frame in 0..6 {
+                tree.clear();
+                let (mut placed, mut floor, mut highest) = (Vec::<(Bounds<f32>, u32)>::new(), 0, 0);
+                for op in &ops {
+                    match *op {
+                        Op::Barrier => {
+                            floor = highest.max(floor) + 1;
+                            assert_eq!(tree.barrier(), floor, "seed {seed}");
+                        }
+                        Op::Insert(bounds) => {
+                            let ordering = placed
+                                .iter()
+                                .filter(|(other, _)| other.intersects(&bounds))
+                                .map(|(_, ordering)| *ordering)
+                                .max()
+                                .unwrap_or(0)
+                                .max(floor)
+                                + 1;
+                            assert_eq!(tree.insert(bounds), ordering, "seed {seed}");
+                            placed.push((bounds, ordering));
+                            highest = highest.max(ordering);
+                        }
+                    }
+                }
+                // Edit the next frame: insert, delete, replace or move a few operations anywhere.
+                for _ in 0..rng.random_range(0..4) {
+                    let at = rng.random_range(0..=ops.len());
+                    match rng.random_range(0..4) {
+                        0 => ops.insert(at, random_op(&mut rng)),
+                        3 if at < ops.len() => {
+                            let op = ops.remove(at);
+                            ops.insert(rng.random_range(0..=ops.len()), op);
+                        }
+                        1 if at < ops.len() => {
+                            ops.remove(at);
+                        }
+                        _ if at < ops.len() => ops[at] = random_op(&mut rng),
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 
     #[test]
