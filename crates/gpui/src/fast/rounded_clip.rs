@@ -661,44 +661,48 @@ mod tests {
         assert_eq!(SceneClips::default().scopes.capacity(), 0);
     }
 
-    #[test]
-    fn a_repainted_rounded_clip_reuses_last_frames_scene_buffers() {
-        fn paint(scene: &mut Scene) {
-            record(scene, ClipOperation::Begin(shape()));
+    /// Paints `root` quads outside a rounded clip and `clip` inside it, then finishes.
+    fn paint_clipped(scene: &mut Scene, root: usize, clip: usize) {
+        record(scene, ClipOperation::Begin(shape()));
+        for _ in 0..clip {
             scene.insert_primitive(quad());
-            record(scene, ClipOperation::End);
+        }
+        record(scene, ClipOperation::End);
+        for _ in 0..root {
             scene.insert_primitive(quad());
-            scene.finish();
         }
-        // The quad buffers of the root and the clip's scene, which `compile` builds.
-        fn quad_buffers(scene: &mut Scene) -> Vec<*const Quad> {
-            let mut buffers = vec![scene.quads.as_ptr()];
-            for frame in &mut scene.layers.frames {
-                if frame.tile_size == 0
-                    && let Some(clip) = frame.content.scene_mut()
-                    && !clip.quads.is_empty()
-                {
-                    buffers.push(clip.quads.as_ptr());
-                }
-            }
-            buffers
-        }
-        let mut scene = Scene::default();
-        record(&mut scene, ClipOperation::Begin(shape()));
-        scene.insert_primitive(quad());
-        record(&mut scene, ClipOperation::End);
-        scene.insert_primitive(quad());
-        let mut first = vec![scene.quads.as_ptr()];
         scene.finish();
-        first.extend(quad_buffers(&mut scene));
-        assert_eq!(first.len(), 3, "the painted stream, the root and the clip");
+    }
 
+    /// How many quads the scene `compile` built for the rounded clip has room for.
+    fn clip_quad_capacity(scene: &mut Scene) -> usize {
+        scene
+            .layers
+            .frames
+            .iter_mut()
+            .filter(|frame| frame.tile_size == 0)
+            .find_map(|frame| frame.content.scene_mut())
+            .expect("a clip scene")
+            .quads
+            .capacity()
+    }
+
+    #[test]
+    fn a_repainted_rounded_clip_keeps_the_room_it_grew() {
+        let mut scene = Scene::default();
+        paint_clipped(&mut scene, 1, 64);
         scene.clear();
-        paint(&mut scene);
-        let second = quad_buffers(&mut scene);
-        assert_eq!(second.len(), 2);
-        for buffer in second {
-            assert!(first.contains(&buffer), "a buffer the first frame had");
+        paint_clipped(&mut scene, 1, 1);
+        assert!(clip_quad_capacity(&mut scene) >= 64);
+    }
+
+    #[test]
+    fn a_rounded_clip_gets_its_own_buffers_back_not_the_roots() {
+        let mut scene = Scene::default();
+        for _ in 0..3 {
+            scene.clear();
+            paint_clipped(&mut scene, 64, 1);
+            assert!(clip_quad_capacity(&mut scene) < 64);
         }
     }
 }

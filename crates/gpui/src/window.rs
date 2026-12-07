@@ -4182,6 +4182,7 @@ impl Window {
                         return false;
                     }
                     window.platform_window.release_idle_gpu_memory();
+                    crate::fast::rounded_clip_scene::release_spares(&mut window.next_frame.scene);
                     window.idle_gpu_release_armed = false;
                     true
                 });

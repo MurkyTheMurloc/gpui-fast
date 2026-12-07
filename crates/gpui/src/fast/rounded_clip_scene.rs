@@ -38,10 +38,14 @@ pub(crate) fn compile(scene: &mut Scene) {
     // Filtered layers, backdrops and shaders are drawn only by the renderers' own pass loops,
     // which know nothing of clip groups, so such a scene keeps its rectangular clips.
     if !scene.effects.is_empty() || !scene.backdrops.is_empty() || !scene.shaders.is_empty() {
+        scene.fast_rounded_clip.spare = Vec::new();
         return;
     }
     let mut operations = mem::take(&mut scene.paint_operations);
     let mut spare = mem::take(&mut scene.fast_rounded_clip.spare);
+    // The pool holds last frame's painted scene, then its clips' in the order they
+    // opened; reversed, popping hands each its own buffers back.
+    spare.reverse();
     let layers: Vec<LayerFrame> = scene
         .layers
         .frames
@@ -208,8 +212,9 @@ pub(crate) fn compile(scene: &mut Scene) {
     mem::swap(&mut compiled.animations, &mut scene.animations);
     scene.paint_operations = operations;
     let painted = mem::replace(scene, compiled);
-    // ponytail: spares this frame didn't use are freed, so the pool holds one frame's clips.
+    // Spares this frame didn't use are freed, so the pool holds one frame's clips.
     spare.clear();
+    spare.shrink_to(opened + 1);
     recycle(&mut spare, painted);
     scene.fast_rounded_clip.spare = spare;
 }
@@ -227,9 +232,16 @@ pub(crate) fn recycle_clips(scene: &mut Scene) {
     }
 }
 
+/// Frees the scenes `scene` keeps for its next rounded clips, for a window gone idle.
+pub(crate) fn release_spares(scene: &mut Scene) {
+    scene.fast_rounded_clip.spare = Vec::new();
+}
+
 /// Clears `scene` and keeps it, with the scenes it kept, for `compile` to build in.
 pub(crate) fn recycle(spare: &mut Vec<Scene>, mut scene: Scene) {
     scene.clear();
+    // What it last sorted would otherwise stay alive in the pool: paths' tiles, video frames.
+    crate::fast::scene::SortScratch::clear(&mut scene.sort_scratch);
     spare.append(&mut scene.fast_rounded_clip.spare);
     spare.push(scene);
 }
