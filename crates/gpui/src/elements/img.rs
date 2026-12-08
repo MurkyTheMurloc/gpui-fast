@@ -534,7 +534,7 @@ impl ImageSource {
                 if let Some(cache) = cache {
                     cache.load(resource, window, cx)
                 } else {
-                    window.use_asset::<ImgResourceLoader>(resource, cx)
+                    crate::fast::image_budget::load(resource, true, window, cx)
                 }
             }
             ImageSource::Custom(loading_fn) => loading_fn(window, cx),
@@ -554,7 +554,7 @@ impl ImageSource {
                 if let Some(cache) = cache {
                     cache.load(resource, window, cx)
                 } else {
-                    window.get_asset::<ImgResourceLoader>(resource, cx)
+                    crate::fast::image_budget::load(resource, false, window, cx)
                 }
             }
             ImageSource::Custom(loading_fn) => loading_fn(window, cx),

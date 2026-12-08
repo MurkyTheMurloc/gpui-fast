@@ -64,7 +64,7 @@ impl ClipOperation {
 }
 
 impl Shape {
-    fn for_style(style: &Style, bounds: Bounds<Pixels>, rem: Pixels, scale: f32) -> Option<Self> {
+    pub(crate) fn for_style(style: &Style, bounds: Bounds<Pixels>, rem: Pixels, scale: f32) -> Option<Self> {
         // CSS curves overflow's padding edge only when both axes clip.
         if style.overflow.x == Overflow::Visible || style.overflow.y == Overflow::Visible {
             return None;
