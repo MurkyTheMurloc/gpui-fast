@@ -179,6 +179,13 @@ unchanged, and a new entry needs as good a reason.
   also fires inside OS modal loops. `app_is_borrowed` lives in `fast::app_borrow`, which also records the running app's
   `AppCell` per thread from `Application::run`/`run_embedded`.
 
+- `Interactivity::base_style` is a `StyleRefinement`, not upstream's
+  `Box<StyleRefinement>`. `fast` builds a `Div`'s `Interactivity` in the
+  element arena while a frame is drawn, so the boxed style was the one heap
+  allocation every div still made, and freed, each frame (up to 9% of a
+  frame in div-heavy `gpui_perf` scenes). Reading and writing its fields is
+  unchanged; code that assigns a `Box` or calls `.as_ref()` on it does not
+  compile against gpui-fast.
 - `ViewElement`'s `Element::RequestLayoutState` and `PrepaintState` are
   `fast::retained::ViewLayoutState` and `ViewPrepaintState`, opaque types, in
   place of `Option<AnyElement>`. `ViewElement` is `#[doc(hidden)]`, and the
