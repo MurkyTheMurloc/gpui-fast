@@ -145,9 +145,7 @@ pub(crate) fn bin(path: &Path, scale: f32) -> Rc<PathTiles> {
     let tiles = match moved {
         Some((moved, at)) => match moved {
             // The same shape at another whole device pixel: its tiles moved.
-            Ok((tiles, was)) => {
-                Rc::new(tiles.translated(crate::point(at.x - was.x, at.y - was.y)))
-            }
+            Ok((tiles, was)) => Rc::new(tiles.translated(crate::point(at.x - was.x, at.y - was.y))),
             Err(moved) => {
                 let tiles = Rc::new(path.bin(scale));
                 let bytes = moved.len() * 4 + tiles_bytes(&tiles);

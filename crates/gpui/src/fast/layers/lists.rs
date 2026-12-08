@@ -148,10 +148,7 @@ impl LayerRows {
     /// Calls `f` with what each row the layer holds may draw: its whole
     /// scene, if it keeps one apart from its part's, its part's scene, and
     /// its overlay.
-    pub(crate) fn for_each_drawn(
-        &self,
-        f: &mut dyn FnMut(Option<&Scene>, &[crate::Primitive]),
-    ) {
+    pub(crate) fn for_each_drawn(&self, f: &mut dyn FnMut(Option<&Scene>, &[crate::Primitive])) {
         for row in self.rows.values() {
             f(Some(&row.part.scene), &row.overlay);
             if let Some(whole) = &row.whole {

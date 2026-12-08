@@ -963,7 +963,11 @@ mod tests {
                             y: rng.random_range(0..rows) as f32 * 20.,
                         },
                         size: Size {
-                            width: if rng.random_range(0..6) == 0 { 35. } else { 15. },
+                            width: if rng.random_range(0..6) == 0 {
+                                35.
+                            } else {
+                                15.
+                            },
                             height: 15.,
                         },
                     })
