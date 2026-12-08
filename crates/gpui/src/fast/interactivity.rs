@@ -1,6 +1,6 @@
 //! Compact storage for an element's rarely used interactivity: lazily allocated listener lists and accessibility properties.
 
-use crate::AriaProperties;
+use crate::{AriaProperties, Interactivity};
 use std::{
     mem,
     ops::{Deref, DerefMut},
@@ -136,5 +136,58 @@ impl<'a, T> IntoIterator for &'a LazyVec<T> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
+    }
+}
+
+/// Where an element's [`Interactivity`] lives. Elements built while a frame is drawn, which is
+/// nearly all of them, use the element arena so they don't each cost a heap allocation; the
+/// arena outlives every element built during the frame. It is over a kilobyte, so keeping it
+/// out of line also spares the builder methods, which move their element by value, the copy.
+pub(crate) enum InteractivityBox {
+    Arena(crate::ArenaBox<Interactivity>),
+    Heap(Box<Interactivity>),
+}
+
+impl InteractivityBox {
+    /// Builds the `Interactivity` in place, recording in debug builds where the element was
+    /// created.
+    #[inline]
+    #[track_caller]
+    pub(crate) fn new() -> Self {
+        #[allow(unused_mut)]
+        let mut interactivity = if crate::window::draw_in_progress() {
+            Self::Arena(crate::window::with_element_arena(|arena| {
+                arena.alloc(Interactivity::default)
+            }))
+        } else {
+            Self::Heap(Box::default())
+        };
+        #[cfg(any(feature = "inspector", debug_assertions))]
+        {
+            interactivity.source_location = Some(core::panic::Location::caller());
+        }
+        interactivity
+    }
+}
+
+impl Deref for InteractivityBox {
+    type Target = Interactivity;
+
+    #[inline]
+    fn deref(&self) -> &Interactivity {
+        match self {
+            Self::Arena(interactivity) => interactivity,
+            Self::Heap(interactivity) => interactivity,
+        }
+    }
+}
+
+impl DerefMut for InteractivityBox {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Interactivity {
+        match self {
+            Self::Arena(interactivity) => interactivity,
+            Self::Heap(interactivity) => interactivity,
+        }
     }
 }
