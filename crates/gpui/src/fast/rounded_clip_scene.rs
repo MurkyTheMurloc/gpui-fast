@@ -242,8 +242,10 @@ pub(crate) fn recycle(spare: &mut Vec<Scene>, mut scene: Scene) {
     scene.clear();
     // What it last sorted would otherwise stay alive in the pool: paths' tiles, video frames.
     crate::fast::scene::SortScratch::clear(&mut scene.sort_scratch);
-    spare.append(&mut scene.fast_rounded_clip.spare);
+    // The scene before the clips nested in it, which is the order they open in.
+    let mut nested = mem::take(&mut scene.fast_rounded_clip.spare);
     spare.push(scene);
+    spare.append(&mut nested);
 }
 
 /// Moves the animated sprites inside `scene`'s rounded clips, as [`Scene::advance_animations`]

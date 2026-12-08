@@ -950,15 +950,17 @@ mod tests {
         }
         for seed in 0..1000u64 {
             let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-            // Mostly disjoint bounds, so replay reuses orderings rather than working them out.
+            // Odd seeds spread bounds out so replay reuses orderings; even ones stack them so
+            // changed bounds shift the orderings replay must work out.
+            let (columns, rows) = if seed % 2 == 1 { (40, 10) } else { (6, 3) };
             let random_op = |rng: &mut rand::rngs::StdRng| {
                 if rng.random_range(0..8) == 0 {
                     Op::Barrier
                 } else {
                     Op::Insert(Bounds {
                         origin: Point {
-                            x: rng.random_range(0..40) as f32 * 20.,
-                            y: rng.random_range(0..10) as f32 * 20.,
+                            x: rng.random_range(0..columns) as f32 * 20.,
+                            y: rng.random_range(0..rows) as f32 * 20.,
                         },
                         size: Size {
                             width: if rng.random_range(0..6) == 0 { 35. } else { 15. },
@@ -967,7 +969,9 @@ mod tests {
                     })
                 }
             };
-            let mut ops: Vec<Op> = (0..40).map(|_| random_op(&mut rng)).collect();
+            // Every fifth seed is long enough to run into the resync lookahead and miss limits.
+            let len = if seed % 5 == 0 { 200 } else { 40 };
+            let mut ops: Vec<Op> = (0..len).map(|_| random_op(&mut rng)).collect();
             let mut tree = BoundsTree::<f32>::default();
             for _frame in 0..6 {
                 tree.clear();
@@ -997,6 +1001,14 @@ mod tests {
                 for _ in 0..rng.random_range(0..4) {
                     let at = rng.random_range(0..=ops.len());
                     match rng.random_range(0..4) {
+                        0 if rng.random_range(0..8) == 0 => {
+                            // A block past the lookahead, as a list growing by a page does.
+                            let block: Vec<Op> = (0..80).map(|_| random_op(&mut rng)).collect();
+                            ops.splice(at..at, block);
+                        }
+                        1 if rng.random_range(0..8) == 0 => {
+                            ops.drain(at..(at + 80).min(ops.len()));
+                        }
                         0 => ops.insert(at, random_op(&mut rng)),
                         3 if at < ops.len() => {
                             let op = ops.remove(at);

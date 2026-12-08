@@ -697,6 +697,51 @@ mod tests {
     }
 
     #[test]
+    fn nested_rounded_clips_get_their_own_buffers_back() {
+        // Quad buffers of the outer clip's scene and the inner clip's, nested in it.
+        fn capacities(scene: &mut Scene) -> (usize, usize) {
+            let outer = scene
+                .layers
+                .frames
+                .iter_mut()
+                .filter(|frame| frame.tile_size == 0)
+                .find_map(|frame| frame.content.scene_mut())
+                .expect("the outer clip's scene");
+            let outer_quads = outer.quads.capacity();
+            let inner = outer
+                .layers
+                .frames
+                .iter_mut()
+                .filter(|frame| frame.tile_size == 0)
+                .find_map(|frame| frame.content.scene_mut())
+                .expect("the inner clip's scene");
+            (outer_quads, inner.quads.capacity())
+        }
+        let inner_shape = || {
+            let mut inner = shape();
+            inner.bounds.origin = at(8., 8.);
+            inner.bounds.size = crate::size(ScaledPixels(32.), ScaledPixels(32.));
+            inner
+        };
+        let mut scene = Scene::default();
+        for _ in 0..3 {
+            scene.clear();
+            record(&mut scene, ClipOperation::Begin(shape()));
+            for _ in 0..64 {
+                scene.insert_primitive(quad());
+            }
+            record(&mut scene, ClipOperation::Begin(inner_shape()));
+            scene.insert_primitive(quad());
+            record(&mut scene, ClipOperation::End);
+            record(&mut scene, ClipOperation::End);
+            scene.finish();
+            let (outer, inner) = capacities(&mut scene);
+            assert!(outer >= 64);
+            assert!(inner < 64, "the inner clip kept to its own size");
+        }
+    }
+
+    #[test]
     fn a_rounded_clip_gets_its_own_buffers_back_not_the_roots() {
         let mut scene = Scene::default();
         for _ in 0..3 {
