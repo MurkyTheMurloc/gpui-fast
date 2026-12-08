@@ -67,7 +67,6 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
         self.newer.insert(key, (value, bytes));
     }
 
-    #[cfg(test)]
     fn clear(&mut self) {
         self.newer.clear();
         self.older.clear();
@@ -243,7 +242,6 @@ pub(crate) fn visible(
 }
 
 /// Lets go of every kept path on this thread.
-#[cfg(test)]
 pub(crate) fn clear() {
     BUILT.with_borrow_mut(Generations::clear);
     BINNED.with_borrow_mut(Generations::clear);

@@ -26,6 +26,11 @@ pub(crate) struct SortScratch {
 }
 
 impl SortScratch {
+    /// Frees the buffers.
+    pub(crate) fn release(&mut self) {
+        *self = Self::default();
+    }
+
     /// Empties the buffers, keeping their room.
     pub(crate) fn clear(&mut self) {
         self.shadows.clear();

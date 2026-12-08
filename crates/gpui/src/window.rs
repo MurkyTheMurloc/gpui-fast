@@ -4177,13 +4177,12 @@ impl Window {
             loop {
                 cx.background_executor().timer(IDLE_GPU_RELEASE).await;
                 let now = cx.background_executor().now();
-                let released = handle.update(cx, |_, window, _| {
+                let released = handle.update(cx, |_, window, cx| {
                     if now.duration_since(window.last_present) < IDLE_GPU_RELEASE {
                         return false;
                     }
                     window.platform_window.release_idle_gpu_memory();
-                    crate::fast::rounded_clip_scene::release_spares(&mut window.next_frame.scene);
-                    crate::fast::rounded_clip_scene::release_spares(&mut window.rendered_frame.scene);
+                    crate::fast::idle::release(window, cx);
                     window.idle_gpu_release_armed = false;
                     true
                 });
