@@ -176,6 +176,9 @@ pub(crate) struct SceneClips {
     /// The bounds trees `compile` orders the clip scenes with, kept from one
     /// frame to the next so each is replayed rather than built from scratch.
     pub(crate) trees: super::rounded_clip_scene::ClipTrees,
+    /// Cleared scenes whose buffers `compile` builds the next clip scenes in,
+    /// so a repainted clip doesn't grow its vectors from nothing every frame.
+    pub(crate) spare: Vec<Scene>,
 }
 
 impl SceneClips {
@@ -202,6 +205,7 @@ pub(crate) fn clear(scene: &mut Scene) {
     scene.fast_rounded_clip.scopes.clear();
     scene.fast_rounded_clip.active.clear();
     scene.fast_rounded_clip.compiled = false;
+    super::rounded_clip_scene::recycle_clips(scene);
 }
 
 /// The continuation paints descendants; the element's own border and drop
@@ -655,5 +659,95 @@ mod tests {
         assert_eq!(target.fast_rounded_clip.scopes.capacity(), 0);
         assert_eq!(target.fast_rounded_clip.active.capacity(), 0);
         assert_eq!(SceneClips::default().scopes.capacity(), 0);
+    }
+
+    /// Paints `root` quads outside a rounded clip and `clip` inside it, then finishes.
+    fn paint_clipped(scene: &mut Scene, root: usize, clip: usize) {
+        record(scene, ClipOperation::Begin(shape()));
+        for _ in 0..clip {
+            scene.insert_primitive(quad());
+        }
+        record(scene, ClipOperation::End);
+        for _ in 0..root {
+            scene.insert_primitive(quad());
+        }
+        scene.finish();
+    }
+
+    /// How many quads the scene `compile` built for the rounded clip has room for.
+    fn clip_quad_capacity(scene: &mut Scene) -> usize {
+        scene
+            .layers
+            .frames
+            .iter_mut()
+            .filter(|frame| frame.tile_size == 0)
+            .find_map(|frame| frame.content.scene_mut())
+            .expect("a clip scene")
+            .quads
+            .capacity()
+    }
+
+    #[test]
+    fn a_repainted_rounded_clip_keeps_the_room_it_grew() {
+        let mut scene = Scene::default();
+        paint_clipped(&mut scene, 1, 64);
+        scene.clear();
+        paint_clipped(&mut scene, 1, 1);
+        assert!(clip_quad_capacity(&mut scene) >= 64);
+    }
+
+    #[test]
+    fn nested_rounded_clips_get_their_own_buffers_back() {
+        // Quad buffers of the outer clip's scene and the inner clip's, nested in it.
+        fn capacities(scene: &mut Scene) -> (usize, usize) {
+            let outer = scene
+                .layers
+                .frames
+                .iter_mut()
+                .filter(|frame| frame.tile_size == 0)
+                .find_map(|frame| frame.content.scene_mut())
+                .expect("the outer clip's scene");
+            let outer_quads = outer.quads.capacity();
+            let inner = outer
+                .layers
+                .frames
+                .iter_mut()
+                .filter(|frame| frame.tile_size == 0)
+                .find_map(|frame| frame.content.scene_mut())
+                .expect("the inner clip's scene");
+            (outer_quads, inner.quads.capacity())
+        }
+        let inner_shape = || {
+            let mut inner = shape();
+            inner.bounds.origin = at(8., 8.);
+            inner.bounds.size = crate::size(ScaledPixels(32.), ScaledPixels(32.));
+            inner
+        };
+        let mut scene = Scene::default();
+        for _ in 0..3 {
+            scene.clear();
+            record(&mut scene, ClipOperation::Begin(shape()));
+            for _ in 0..64 {
+                scene.insert_primitive(quad());
+            }
+            record(&mut scene, ClipOperation::Begin(inner_shape()));
+            scene.insert_primitive(quad());
+            record(&mut scene, ClipOperation::End);
+            record(&mut scene, ClipOperation::End);
+            scene.finish();
+            let (outer, inner) = capacities(&mut scene);
+            assert!(outer >= 64);
+            assert!(inner < 64, "the inner clip kept to its own size");
+        }
+    }
+
+    #[test]
+    fn a_rounded_clip_gets_its_own_buffers_back_not_the_roots() {
+        let mut scene = Scene::default();
+        for _ in 0..3 {
+            scene.clear();
+            paint_clipped(&mut scene, 64, 1);
+            assert!(clip_quad_capacity(&mut scene) < 64);
+        }
     }
 }

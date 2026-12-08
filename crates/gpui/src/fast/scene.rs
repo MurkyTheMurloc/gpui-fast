@@ -25,6 +25,21 @@ pub(crate) struct SortScratch {
     surfaces: Vec<PaintSurface>,
 }
 
+impl SortScratch {
+    /// Empties the buffers, keeping their room.
+    pub(crate) fn clear(&mut self) {
+        self.shadows.clear();
+        self.backdrops.clear();
+        self.quads.clear();
+        self.paths.clear();
+        self.underlines.clear();
+        self.monochrome_sprites.clear();
+        self.subpixel_sprites.clear();
+        self.polychrome_sprites.clear();
+        self.surfaces.clear();
+    }
+}
+
 /// The order to gather a kind of primitive in, and what working it out takes.
 #[derive(Default)]
 struct Permutation {

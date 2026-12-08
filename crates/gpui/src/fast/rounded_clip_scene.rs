@@ -23,7 +23,12 @@ const GEOMETRY_KEY: LayerKey = LayerKey(u32::MAX);
 /// Materialize private paint scopes as existing, renderer-readable layer
 /// objects. Preserve the original operation stream for retained paint ranges.
 pub(crate) fn compile(scene: &mut Scene) {
-    if scene.fast_rounded_clip.scopes.is_empty() || scene.fast_rounded_clip.compiled {
+    if scene.fast_rounded_clip.compiled {
+        return;
+    }
+    if scene.fast_rounded_clip.scopes.is_empty() {
+        // No clips this frame: the spare buffers go rather than wait for one.
+        scene.fast_rounded_clip.spare = Vec::new();
         return;
     }
     // The platform reads the original placements for layout, stacking, and
@@ -33,9 +38,14 @@ pub(crate) fn compile(scene: &mut Scene) {
     // Filtered layers, backdrops and shaders are drawn only by the renderers' own pass loops,
     // which know nothing of clip groups, so such a scene keeps its rectangular clips.
     if !scene.effects.is_empty() || !scene.backdrops.is_empty() || !scene.shaders.is_empty() {
+        scene.fast_rounded_clip.spare = Vec::new();
         return;
     }
-    let operations = mem::take(&mut scene.paint_operations);
+    let mut operations = mem::take(&mut scene.paint_operations);
+    let mut spare = mem::take(&mut scene.fast_rounded_clip.spare);
+    // The pool holds last frame's painted scene, then its clips' in the order they
+    // opened; reversed, popping hands each its own buffers back.
+    spare.reverse();
     let layers: Vec<LayerFrame> = scene
         .layers
         .frames
@@ -46,15 +56,15 @@ pub(crate) fn compile(scene: &mut Scene) {
     // Each clip scene orders its primitives with the tree the clip opened
     // at the same place had last frame, so the tree is replayed.
     let mut trees = mem::take(&mut scene.fast_rounded_clip.trees);
-    let new_scene = |tree| {
-        let mut scene = Scene::default();
-        scene.layers.frames = layers.clone();
+    let new_scene = |spare: &mut Vec<Scene>, tree| {
+        let mut scene = spare.pop().unwrap_or_default();
+        scene.layers.frames.extend_from_slice(&layers);
         scene.primitive_bounds = tree;
         scene
     };
     let mut opened = 0;
     let mut slots = Vec::new();
-    let mut stack = vec![new_scene(trees.take(None))];
+    let mut stack = vec![new_scene(&mut spare, trees.take(None))];
     let mut shapes = Vec::new();
     let mut redundant = Vec::new();
     for operation in &operations {
@@ -64,7 +74,7 @@ pub(crate) fn compile(scene: &mut Scene) {
                 redundant.push(already_active);
                 shapes.push(*shape);
                 if !already_active {
-                    stack.push(new_scene(trees.take(Some(opened))));
+                    stack.push(new_scene(&mut spare, trees.take(Some(opened))));
                     slots.push(opened);
                     opened += 1;
                 }
@@ -78,6 +88,7 @@ pub(crate) fn compile(scene: &mut Scene) {
                 let slot = slots.pop().expect("rounded clip tree");
                 trees.put(Some(slot), mem::take(&mut child.primitive_bounds));
                 if child.is_empty() {
+                    recycle(&mut spare, child);
                     continue;
                 }
                 child.layers.frames.push(geometry(shape));
@@ -161,7 +172,8 @@ pub(crate) fn compile(scene: &mut Scene) {
         "balanced rounded clips"
     );
     let mut compiled = stack.pop().unwrap();
-    compiled.paint_operations = operations;
+    // Swapped rather than replaced: the root's own buffers go back with the old scene.
+    mem::swap(&mut compiled.paint_operations, &mut operations);
     compiled.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);
     // The scene keeps the tree it was painted with, for the next paint.
     let root = mem::replace(
@@ -192,13 +204,48 @@ pub(crate) fn compile(scene: &mut Scene) {
             Some(Box::new(NativeBatches { direct, indices }));
     }
     compiled.fast_rounded_clip.compiled = true;
-    compiled.sort_scratch = mem::take(&mut scene.sort_scratch);
+    mem::swap(&mut compiled.sort_scratch, &mut scene.sort_scratch);
     // The original spans index `operations`, which the compiled scene keeps; its own index the
     // root's shorter stream and miss every span inside a clip. The animations go along, and
     // `Scene::finish` points them at the root's sprites; a clip's scene has its own.
-    compiled.spans = mem::take(&mut scene.spans);
-    compiled.animations = mem::take(&mut scene.animations);
-    *scene = compiled;
+    mem::swap(&mut compiled.spans, &mut scene.spans);
+    mem::swap(&mut compiled.animations, &mut scene.animations);
+    scene.paint_operations = operations;
+    let painted = mem::replace(scene, compiled);
+    // Spares this frame didn't use are freed, so the pool holds one frame's clips.
+    spare.clear();
+    spare.shrink_to(opened + 1);
+    recycle(&mut spare, painted);
+    scene.fast_rounded_clip.spare = spare;
+}
+
+/// Keeps the clip scenes of `scene`'s layer frames that nothing else holds, before
+/// `Scene::clear` drops the frames.
+pub(crate) fn recycle_clips(scene: &mut Scene) {
+    for frame in &mut scene.layers.frames {
+        if frame.tile_size == 0
+            && frame.key != GEOMETRY_KEY
+            && let Some(clip) = frame.content.scene_mut()
+        {
+            recycle(&mut scene.fast_rounded_clip.spare, mem::take(clip));
+        }
+    }
+}
+
+/// Frees the scenes `scene` keeps for its next rounded clips, for a window gone idle.
+pub(crate) fn release_spares(scene: &mut Scene) {
+    scene.fast_rounded_clip.spare = Vec::new();
+}
+
+/// Clears `scene` and keeps it, with the scenes it kept, for `compile` to build in.
+pub(crate) fn recycle(spare: &mut Vec<Scene>, mut scene: Scene) {
+    scene.clear();
+    // What it last sorted would otherwise stay alive in the pool: paths' tiles, video frames.
+    crate::fast::scene::SortScratch::clear(&mut scene.sort_scratch);
+    // The scene before the clips nested in it, which is the order they open in.
+    let mut nested = mem::take(&mut scene.fast_rounded_clip.spare);
+    spare.push(scene);
+    spare.append(&mut nested);
 }
 
 /// Moves the animated sprites inside `scene`'s rounded clips, as [`Scene::advance_animations`]

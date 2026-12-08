@@ -12,7 +12,7 @@
 //! so a path painted again unchanged is not binned again. Both give exactly
 //! what building and binning again would.
 
-use std::{cell::RefCell, hash::Hash, rc::Rc, sync::Arc};
+use std::{borrow::Borrow, cell::RefCell, hash::Hash, rc::Rc, sync::Arc};
 
 use anyhow::Error;
 use collections::FxHashMap;
@@ -46,9 +46,9 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
         }
     }
 
-    fn get(&mut self, key: &K) -> Option<V>
+    fn get<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<V>
     where
-        K: Clone,
+        K: Borrow<Q>,
     {
         if let Some((value, _)) = self.newer.get(key) {
             return Some(value.clone());
@@ -100,16 +100,24 @@ thread_local! {
         RefCell::new(Generations::new());
     static MOVED: RefCell<Generations<Rc<[u32]>, (Rc<PathTiles>, crate::Point<f32>)>> =
         RefCell::new(Generations::new());
+    /// Where keys are put together, so a path found by its key costs no allocation.
+    static KEY: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Builds `builder` as [`PathBuilder::build`] does, sharing the curves of the
 /// path last built of the same shape.
 pub(crate) fn build(builder: PathBuilder) -> Result<Path, Error> {
     let (lyon, style, dash_array) = builder.fast_into_parts();
-    let key: Rc<[u32]> = shape_key(&lyon, &style, dash_array.as_deref()).into();
-    if let Some(path) = BUILT.with_borrow_mut(|built| built.get(&key)) {
-        return Ok(path);
-    }
+    let found = with_key(|key| {
+        shape_key(key, &lyon, &style, dash_array.as_deref());
+        BUILT
+            .with_borrow_mut(|built| built.get(&key[..]))
+            .ok_or_else(|| Rc::<[u32]>::from(&key[..]))
+    });
+    let key = match found {
+        Ok(path) => return Ok(path),
+        Err(key) => key,
+    };
     let (curves, fill_rule) = PathBuilder::fast_from_parts(&lyon, style, dash_array).outline()?;
     let path = Path::from_curves(curves, fill_rule);
     let bytes = key.len() * 4 + std::mem::size_of_val(&**PathBuilder::fast_curves(&path));
@@ -128,13 +136,20 @@ pub(crate) fn bin(path: &Path, scale: f32) -> Rc<PathTiles> {
     if let Some(tiles) = BINNED.with_borrow_mut(|binned| binned.get(&key)) {
         return tiles;
     }
-    let tiles = match moved_key(&key.0.0, key.1, scale) {
-        Some((moved, at)) => match MOVED.with_borrow_mut(|kept| kept.get(&moved)) {
+    let moved = with_key(|moved| {
+        let at = moved_key(moved, &key.0.0, key.1, scale)?;
+        Some(match MOVED.with_borrow_mut(|kept| kept.get(&moved[..])) {
+            Some(kept) => (Ok(kept), at),
+            None => (Err(Rc::<[u32]>::from(&moved[..])), at),
+        })
+    });
+    let tiles = match moved {
+        Some((moved, at)) => match moved {
             // The same shape at another whole device pixel: its tiles moved.
-            Some((tiles, was)) => {
+            Ok((tiles, was)) => {
                 Rc::new(tiles.translated(crate::point(at.x - was.x, at.y - was.y)))
             }
-            None => {
+            Err(moved) => {
                 let tiles = Rc::new(path.bin(scale));
                 let bytes = moved.len() * 4 + tiles_bytes(&tiles);
                 MOVED.with_borrow_mut(|kept| kept.insert(moved, (tiles.clone(), at), bytes));
@@ -148,6 +163,17 @@ pub(crate) fn bin(path: &Path, scale: f32) -> Rc<PathTiles> {
     tiles
 }
 
+/// Runs `f` with the key buffer, which lets go of what one huge path made it hold.
+fn with_key<R>(f: impl FnOnce(&mut Vec<u32>) -> R) -> R {
+    KEY.with_borrow_mut(|key| {
+        let result = f(key);
+        if key.capacity() > 1 << 16 {
+            *key = Vec::new();
+        }
+        result
+    })
+}
+
 fn tiles_bytes(tiles: &PathTiles) -> usize {
     std::mem::size_of_val(tiles.tiles()) + std::mem::size_of_val(tiles.curves())
 }
@@ -158,10 +184,11 @@ fn tiles_bytes(tiles: &PathTiles) -> usize {
 /// Paths of one key bin into tiles that differ only by the move between
 /// their pixels, as a scrolled sparkline or chart does every frame.
 fn moved_key(
+    key: &mut Vec<u32>,
     curves: &[PathCurve],
     even_odd: bool,
     scale: f32,
-) -> Option<(Rc<[u32]>, crate::Point<f32>)> {
+) -> Option<crate::Point<f32>> {
     let first = curves.first()?.p0;
     let device = crate::point(first.x * scale, first.y * scale);
     let at = crate::point(device.x.floor(), device.y.floor());
@@ -171,7 +198,8 @@ fn moved_key(
     }
     // On the 1/256 grid the binner snaps end points to.
     let within = |v: f32| ((v * 256.).round() as i32) as u32;
-    let mut key = Vec::with_capacity(curves.len() * 9 + 4);
+    key.clear();
+    key.reserve(curves.len() * 9 + 4);
     key.extend([
         within(device.x - at.x),
         within(device.y - at.y),
@@ -191,7 +219,7 @@ fn moved_key(
             curve.sign.to_bits(),
         ]);
     }
-    Some((key.into(), at))
+    Some(at)
 }
 
 /// `tiles` without those lying entirely outside `mask`, shared when none do.
@@ -225,11 +253,12 @@ pub(crate) fn clear() {
 /// The key a shape is kept by: its transformed events and how it is stroked
 /// or filled, as bits, so that only the same shape matches.
 fn shape_key(
+    key: &mut Vec<u32>,
     path: &lyon_path::Path,
     style: &PathStyle,
     dash_array: Option<&[crate::Pixels]>,
-) -> Vec<u32> {
-    let mut key = Vec::with_capacity(64);
+) {
+    key.clear();
     let point = |key: &mut Vec<u32>, point: lyon_path::math::Point| {
         key.push(point.x.to_bits());
         key.push(point.y.to_bits());
@@ -238,24 +267,24 @@ fn shape_key(
         match event {
             Event::Begin { at } => {
                 key.push(0);
-                point(&mut key, at);
+                point(key, at);
             }
             Event::Line { to, .. } => {
                 key.push(1);
-                point(&mut key, to);
+                point(key, to);
             }
             Event::Quadratic { ctrl, to, .. } => {
                 key.push(2);
-                point(&mut key, ctrl);
-                point(&mut key, to);
+                point(key, ctrl);
+                point(key, to);
             }
             Event::Cubic {
                 ctrl1, ctrl2, to, ..
             } => {
                 key.push(3);
-                point(&mut key, ctrl1);
-                point(&mut key, ctrl2);
-                point(&mut key, to);
+                point(key, ctrl1);
+                point(key, ctrl2);
+                point(key, to);
             }
             Event::End { close, .. } => key.push(4 + close as u32),
         }
@@ -278,7 +307,6 @@ fn shape_key(
         key.push(u32::MAX - 2);
         key.extend(dash_array.iter().map(|dash| dash.0.to_bits()));
     }
-    key
 }
 
 #[cfg(test)]
