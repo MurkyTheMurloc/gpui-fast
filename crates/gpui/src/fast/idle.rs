@@ -15,7 +15,13 @@ pub(crate) fn release(window: &mut Window, cx: &mut App) {
     crate::fast::rounded_clip_scene::release_spares(&mut window.rendered_frame.scene);
     shrink_cleared_scene(&mut window.next_frame.scene);
     // As a resize does: the next frame paints the scroll containers afresh.
-    window.fast_layers.layers.clear();
+    // A layer whose content scrolled since it was painted stays: the frame
+    // holds its listeners where they were then, for the next press to
+    // rebuild (`fast::layers::input::before_dispatch`).
+    window
+        .fast_layers
+        .layers
+        .retain(|_, layer| layer.input.stale != crate::Point::default());
     // ponytail: the path cache is the thread's, shared by every window; per window if an app
     // keeps one window drawing charts while another sits idle.
     crate::fast::path_cache::clear();
@@ -85,9 +91,10 @@ mod tests {
         struct Grid;
         impl Render for Grid {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().flex().flex_wrap().children(
-                    (0..200).map(|i| div().size(px(4.)).bg(crate::rgb(i as u32 * 997))),
-                )
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .children((0..200).map(|i| div().size(px(4.)).bg(crate::rgb(i as u32 * 997))))
             }
         }
         let (_, cx) = cx.add_window_view(|_, _| Grid);
@@ -100,7 +107,10 @@ mod tests {
         let before = draw(cx);
         assert_eq!(before, 200);
         cx.update(|window, cx| {
-            assert!(window.next_frame.scene.quads.is_empty(), "the window cleared it");
+            assert!(
+                window.next_frame.scene.quads.is_empty(),
+                "the window cleared it"
+            );
             assert!(window.next_frame.scene.quads.capacity() > 0);
             super::release(window, cx);
             assert_eq!(window.next_frame.scene.quads.capacity(), 0);

@@ -3818,6 +3818,36 @@ mod input {
         assert_eq!(rebuilds(cx, with.into()), 1);
     }
 
+    /// A window gone idle keeps the layers whose content scrolled since it
+    /// was painted: a press rebuilds them first (`input::before_dispatch`).
+    #[crate::test]
+    fn click_after_an_idle_release_hits_current_element(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let (with, _) = page_with_and_without_layers(cx);
+        assert_eq!(
+            scroll_five_times(cx, with.into()),
+            vec![Some(Decision::Composite); 3]
+        );
+        with_window(cx, with.into(), |window, cx| {
+            crate::fast::idle::release(window, cx)
+        });
+        click(cx, with.into(), point(px(20.), px(50.)));
+        assert_eq!(clicks(cx, with), vec![7]);
+        let seen = with
+            .update(cx, |page, _, _| page.seen.borrow().clone())
+            .unwrap();
+        assert_eq!(
+            seen,
+            vec![(
+                7,
+                Bounds::new(point(px(0.), px(40.)), crate::size(px(100.), px(20.))),
+                point(px(20.), px(50.))
+            )]
+        );
+    }
+
     #[crate::test]
     fn drag_after_scroll_sees_current_bounds(cx: &mut TestAppContext) {
         if !crate::fast::layers::COMPILED {
