@@ -186,7 +186,7 @@ impl StyledImage for Stateful<Img> {
 
 /// An image element.
 pub struct Img {
-    interactivity: Interactivity,
+    interactivity: crate::fast::interactivity::InteractivityBox,
     source: ImageSource,
     style: ImageStyle,
     image_cache: Option<AnyImageCache>,
@@ -196,7 +196,7 @@ pub struct Img {
 #[track_caller]
 pub fn img(source: impl Into<ImageSource>) -> Img {
     Img {
-        interactivity: Interactivity::new(),
+        interactivity: crate::fast::interactivity::InteractivityBox::new(),
         source: source.into(),
         style: ImageStyle::default(),
         image_cache: None,
@@ -534,7 +534,7 @@ impl ImageSource {
                 if let Some(cache) = cache {
                     cache.load(resource, window, cx)
                 } else {
-                    window.use_asset::<ImgResourceLoader>(resource, cx)
+                    crate::fast::image_budget::load(resource, true, window, cx)
                 }
             }
             ImageSource::Custom(loading_fn) => loading_fn(window, cx),
@@ -554,7 +554,7 @@ impl ImageSource {
                 if let Some(cache) = cache {
                     cache.load(resource, window, cx)
                 } else {
-                    window.get_asset::<ImgResourceLoader>(resource, cx)
+                    crate::fast::image_budget::load(resource, false, window, cx)
                 }
             }
             ImageSource::Custom(loading_fn) => loading_fn(window, cx),

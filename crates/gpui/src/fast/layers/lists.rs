@@ -145,6 +145,18 @@ impl LayerRows {
         self.added_since_repaint > needed.len().max(1) * REPAINT_AFTER_ADDED
     }
 
+    /// Calls `f` with what each row the layer holds may draw: its whole
+    /// scene, if it keeps one apart from its part's, its part's scene, and
+    /// its overlay.
+    pub(crate) fn for_each_drawn(&self, f: &mut dyn FnMut(Option<&Scene>, &[crate::Primitive])) {
+        for row in self.rows.values() {
+            f(Some(&row.part.scene), &row.overlay);
+            if let Some(whole) = &row.whole {
+                f(Some(whole), &[]);
+            }
+        }
+    }
+
     /// The rows the layer holds.
     #[cfg(test)]
     pub(crate) fn held(&self) -> impl Iterator<Item = usize> + '_ {

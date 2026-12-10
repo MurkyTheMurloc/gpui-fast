@@ -67,7 +67,6 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
         self.newer.insert(key, (value, bytes));
     }
 
-    #[cfg(test)]
     fn clear(&mut self) {
         self.newer.clear();
         self.older.clear();
@@ -146,9 +145,7 @@ pub(crate) fn bin(path: &Path, scale: f32) -> Rc<PathTiles> {
     let tiles = match moved {
         Some((moved, at)) => match moved {
             // The same shape at another whole device pixel: its tiles moved.
-            Ok((tiles, was)) => {
-                Rc::new(tiles.translated(crate::point(at.x - was.x, at.y - was.y)))
-            }
+            Ok((tiles, was)) => Rc::new(tiles.translated(crate::point(at.x - was.x, at.y - was.y))),
             Err(moved) => {
                 let tiles = Rc::new(path.bin(scale));
                 let bytes = moved.len() * 4 + tiles_bytes(&tiles);
@@ -243,7 +240,6 @@ pub(crate) fn visible(
 }
 
 /// Lets go of every kept path on this thread.
-#[cfg(test)]
 pub(crate) fn clear() {
     BUILT.with_borrow_mut(Generations::clear);
     BINNED.with_borrow_mut(Generations::clear);

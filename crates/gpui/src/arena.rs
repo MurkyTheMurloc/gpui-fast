@@ -19,7 +19,7 @@ impl Drop for ArenaElement {
     }
 }
 
-struct Chunk {
+pub(crate) struct Chunk {
     start: *mut u8,
     end: *mut u8,
     offset: *mut u8,
@@ -79,10 +79,10 @@ impl Chunk {
 }
 
 pub struct Arena {
-    chunks: Vec<Chunk>,
+    pub(crate) chunks: Vec<Chunk>,
     elements: Vec<ArenaElement>,
     valid: Rc<Cell<bool>>,
-    current_chunk_index: usize,
+    pub(crate) current_chunk_index: usize,
     chunk_size: NonZeroUsize,
     scope_depth: usize,
 }
