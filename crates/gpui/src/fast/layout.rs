@@ -1,8 +1,8 @@
 //! Taffy layout nodes retained across frames, and the style fingerprint that decides whether a retained node can be left alone.
 
 use crate::{
-    AbsoluteLength, App, AvailableSpace, DefiniteLength, Edges, GridTemplate, LayoutId, Length,
-    Pixels, Size, Style, Window,
+    AbsoluteLength, App, AvailableSpace, DefiniteLength, GridTemplate, LayoutId, Length, Pixels,
+    Size, Style, Window,
     fast::stats::LayoutStats,
     taffy::{MeasureFn, NodeContext, TaffyLayoutEngine, ToTaffy as _},
     util::round_to_device_pixel,
@@ -626,6 +626,7 @@ impl TaffyLayoutEngine {
 
     /// Brings a retained node's style up to date with `style`, converting and
     /// comparing it only when it is not the request the node was last given.
+    /// Returns whether the node measured itself.
     fn apply_requested_style(
         &mut self,
         key: u64,
@@ -633,13 +634,14 @@ impl TaffyLayoutEngine {
         style: &Style,
         rem_size: Pixels,
         scale_factor: f32,
-    ) {
+    ) -> bool {
         let fingerprint = layout_fingerprint(style, rem_size, scale_factor);
         let node = self
             .retention
             .retained
             .get_mut(&key)
             .expect("a claimed key is always present");
+        let measured = node.measured;
         if node.style_fingerprint == fingerprint {
             self.retention.stats.style_compares += 1;
             // A field `layout_fingerprint` fails to read would leave the node
@@ -657,7 +659,7 @@ impl TaffyLayoutEngine {
                 "layout_fingerprint matched a style that converts differently; \
                  it has to read every field to_taffy does"
             );
-            return;
+            return measured;
         }
         node.style_fingerprint = fingerprint;
         self.apply_style(
@@ -667,6 +669,7 @@ impl TaffyLayoutEngine {
                 crate::taffy::Grid::new(scale_factor, style.pixel_snap),
             ),
         );
+        measured
     }
 
     /// Writes `style` to a node, but only if it differs from what the node was
@@ -1045,15 +1048,10 @@ pub(crate) fn request_retained_layout(
 ) -> LayoutId {
     let key = match engine.claim(key) {
         Claim::Reused(key, id) => {
-            engine.apply_requested_style(key, id, style, rem_size, scale_factor);
+            let measured = engine.apply_requested_style(key, id, style, rem_size, scale_factor);
             engine.apply_children(id, children);
             // A node that measured itself on an earlier frame no longer does.
-            if engine
-                .retention
-                .retained
-                .get(&key)
-                .is_some_and(|node| node.measured)
-            {
+            if measured {
                 let node = engine
                     .retention
                     .retained
@@ -1341,47 +1339,24 @@ pub(crate) fn stretch_retained_auto_size_to_fill(
 /// a field it misses leaves a retained node with a stale style whenever only
 /// that field changes. Debug builds check every match against a full conversion.
 fn layout_fingerprint(style: &Style, rem_size: Pixels, scale_factor: f32) -> u64 {
-    fn absolute(hasher: &mut FxHasher, length: &AbsoluteLength) {
+    // Each length is one word: its number's bits, with what kind it is above them.
+    fn absolute(length: &AbsoluteLength) -> u64 {
         match length {
-            AbsoluteLength::Pixels(pixels) => (0u8, pixels.0.to_bits()).hash(hasher),
-            AbsoluteLength::Rems(rems) => (1u8, rems.0.to_bits()).hash(hasher),
+            AbsoluteLength::Pixels(pixels) => pixels.0.to_bits() as u64,
+            AbsoluteLength::Rems(rems) => 1 << 32 | rems.0.to_bits() as u64,
         }
     }
-    fn definite(hasher: &mut FxHasher, length: &DefiniteLength) {
+    fn definite(length: &DefiniteLength) -> u64 {
         match length {
-            DefiniteLength::Absolute(length) => {
-                0u8.hash(hasher);
-                absolute(hasher, length);
-            }
-            DefiniteLength::Fraction(fraction) => (1u8, fraction.to_bits()).hash(hasher),
+            DefiniteLength::Absolute(length) => absolute(length),
+            DefiniteLength::Fraction(fraction) => 2 << 32 | fraction.to_bits() as u64,
         }
     }
-    fn length(hasher: &mut FxHasher, length: &Length) {
+    fn length(length: &Length) -> u64 {
         match length {
-            Length::Definite(length) => {
-                0u8.hash(hasher);
-                definite(hasher, length);
-            }
-            Length::Auto => 1u8.hash(hasher),
+            Length::Definite(length) => definite(length),
+            Length::Auto => 3 << 32,
         }
-    }
-    fn edges<T: Clone + Debug + Default + PartialEq>(
-        hasher: &mut FxHasher,
-        edges: &Edges<T>,
-        each: fn(&mut FxHasher, &T),
-    ) {
-        each(hasher, &edges.top);
-        each(hasher, &edges.right);
-        each(hasher, &edges.bottom);
-        each(hasher, &edges.left);
-    }
-    fn sizes<T: Clone + Debug + Default + PartialEq>(
-        hasher: &mut FxHasher,
-        size: &Size<T>,
-        each: fn(&mut FxHasher, &T),
-    ) {
-        each(hasher, &size.width);
-        each(hasher, &size.height);
     }
     fn placement(hasher: &mut FxHasher, placement: &crate::GridPlacement) {
         match placement {
@@ -1390,65 +1365,77 @@ fn layout_fingerprint(style: &Style, rem_size: Pixels, scale_factor: f32) -> u64
             crate::GridPlacement::Auto => 2u8.hash(hasher),
         }
     }
-    fn template(hasher: &mut FxHasher, template: &Option<GridTemplate>) {
-        match template {
-            Some(template) => {
-                (1u8, template.repeat).hash(hasher);
-                mem::discriminant(&template.min_size).hash(hasher);
-            }
-            None => 0u8.hash(hasher),
-        }
+    fn template(hasher: &mut FxHasher, template: &GridTemplate) {
+        (template.repeat, mem::discriminant(&template.min_size)).hash(hasher);
+    }
+    // An optional enum as a byte: 0 when unset.
+    fn option<T: Copy>(value: Option<T>, byte: impl Fn(T) -> u8) -> u64 {
+        value.map_or(0, |value| byte(value) as u64 + 1)
     }
 
+    // The enums, and whether the rarely set fields are set, one byte each.
+    let flags = (style.display as u64)
+        | (style.overflow.x as u64) << 8
+        | (style.overflow.y as u64) << 16
+        | (style.position as u64) << 24
+        | (style.flex_direction as u64) << 32
+        | (style.flex_wrap as u64) << 40
+        | option(style.pixel_snap, |snap| snap as u8) << 48
+        | (style.aspect_ratio.is_some() as u64) << 56
+        | (style.grid_rows.is_some() as u64) << 57
+        | (style.grid_cols.is_some() as u64) << 58
+        | (style.grid_location.is_some() as u64) << 59;
+    let aligns = option(style.align_items, |align| align as u8)
+        | option(style.align_self, |align| align as u8) << 8
+        | option(style.align_content, |align| align as u8) << 16
+        | option(style.justify_content, |align| align as u8) << 24;
+    let words = [
+        flags,
+        aligns,
+        (rem_size.0.to_bits() as u64) << 32 | scale_factor.to_bits() as u64,
+        (style.flex_grow.to_bits() as u64) << 32 | style.flex_shrink.to_bits() as u64,
+        style.aspect_ratio.map_or(0, f32::to_bits) as u64,
+        absolute(&style.scrollbar_width),
+        length(&style.inset.top),
+        length(&style.inset.right),
+        length(&style.inset.bottom),
+        length(&style.inset.left),
+        length(&style.size.width),
+        length(&style.size.height),
+        length(&style.min_size.width),
+        length(&style.min_size.height),
+        length(&style.max_size.width),
+        length(&style.max_size.height),
+        length(&style.margin.top),
+        length(&style.margin.right),
+        length(&style.margin.bottom),
+        length(&style.margin.left),
+        definite(&style.padding.top),
+        definite(&style.padding.right),
+        definite(&style.padding.bottom),
+        definite(&style.padding.left),
+        absolute(&style.border_widths.top),
+        absolute(&style.border_widths.right),
+        absolute(&style.border_widths.bottom),
+        absolute(&style.border_widths.left),
+        definite(&style.gap.width),
+        definite(&style.gap.height),
+        length(&style.flex_basis),
+    ];
     let mut hasher = FxHasher::default();
     let hasher = &mut hasher;
-    rem_size.0.to_bits().hash(hasher);
-    scale_factor.to_bits().hash(hasher);
-
-    mem::discriminant(&style.display).hash(hasher);
-    mem::discriminant(&style.overflow.x).hash(hasher);
-    mem::discriminant(&style.overflow.y).hash(hasher);
-    absolute(hasher, &style.scrollbar_width);
-    mem::discriminant(&style.position).hash(hasher);
-    edges(hasher, &style.inset, length);
-    sizes(hasher, &style.size, length);
-    sizes(hasher, &style.min_size, length);
-    sizes(hasher, &style.max_size, length);
-    style.aspect_ratio.map(f32::to_bits).hash(hasher);
-    style.pixel_snap.hash(hasher);
-    edges(hasher, &style.margin, length);
-    edges(hasher, &style.padding, definite);
-    edges(hasher, &style.border_widths, absolute);
-    style
-        .align_items
-        .map(|x| mem::discriminant(&x))
-        .hash(hasher);
-    style.align_self.map(|x| mem::discriminant(&x)).hash(hasher);
-    style
-        .align_content
-        .map(|x| mem::discriminant(&x))
-        .hash(hasher);
-    style
-        .justify_content
-        .map(|x| mem::discriminant(&x))
-        .hash(hasher);
-    sizes(hasher, &style.gap, definite);
-    mem::discriminant(&style.flex_direction).hash(hasher);
-    mem::discriminant(&style.flex_wrap).hash(hasher);
-    length(hasher, &style.flex_basis);
-    style.flex_grow.to_bits().hash(hasher);
-    style.flex_shrink.to_bits().hash(hasher);
-    template(hasher, &style.grid_rows);
-    template(hasher, &style.grid_cols);
-    match &style.grid_location {
-        Some(location) => {
-            1u8.hash(hasher);
-            for line in [&location.row, &location.column] {
-                placement(hasher, &line.start);
-                placement(hasher, &line.end);
-            }
+    words.hash(hasher);
+    if let Some(rows) = &style.grid_rows {
+        template(hasher, rows);
+    }
+    if let Some(cols) = &style.grid_cols {
+        template(hasher, cols);
+    }
+    if let Some(location) = &style.grid_location {
+        for line in [&location.row, &location.column] {
+            placement(hasher, &line.start);
+            placement(hasher, &line.end);
         }
-        None => 0u8.hash(hasher),
     }
     hasher.finish()
 }
