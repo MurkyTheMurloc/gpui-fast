@@ -24,8 +24,14 @@ use crate::{Path, PathBuilder, PathCurve, PathStyle, PathTiles};
 const KEPT: usize = 2048;
 
 /// How many bytes of curves and tiles a generation keeps before the older
-/// one is let go. A thread keeps at most two generations.
-const KEPT_BYTES: usize = 8 * 1024 * 1024;
+/// one is let go. A thread keeps at most two generations of each cache.
+///
+/// The older generation is mostly shapes no frame asks for again: a
+/// sparkline or chart that changes adds a shape a frame. A frame's paths
+/// fit in this many bytes and the older generation's, and a hit moves a
+/// shape to the newer; at 8 MiB the caches held some 27 MiB in
+/// `gpui_perf`'s workspace for the same hits.
+const KEPT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Two generations of entries: those used since the last turn, and those
 /// used before it. A hit in the older moves the entry to the newer; when the
