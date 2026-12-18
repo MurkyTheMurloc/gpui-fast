@@ -84,7 +84,8 @@ pub struct Arena {
     valid: Rc<Cell<bool>>,
     pub(crate) current_chunk_index: usize,
     chunk_size: NonZeroUsize,
-    scope_depth: usize,
+    pub(crate) scope_depth: usize,
+    pub(crate) fast_peak: crate::fast::idle::ArenaPeak,
 }
 
 impl Drop for Arena {
@@ -103,6 +104,7 @@ impl Arena {
             current_chunk_index: 0,
             chunk_size,
             scope_depth: 0,
+            fast_peak: Default::default(),
         }
     }
 

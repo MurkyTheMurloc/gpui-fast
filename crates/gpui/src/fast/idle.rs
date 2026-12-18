@@ -66,31 +66,36 @@ fn release_unused_chunks(arena: &mut Arena) {
 /// them needed: a window drawing every frame never goes idle.
 const ARENA_FRAMES: u32 = 120;
 
-thread_local! {
-    /// The most chunks a frame used since the element arena last let go of
-    /// chunks, and how many frames that was.
-    static ARENA_PEAK: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((0, 0)) };
+/// The most chunks a frame used since an element arena last let go of
+/// chunks, and how many frames that was.
+#[derive(Default)]
+pub(crate) struct ArenaPeak {
+    chunks: usize,
+    frames: u32,
 }
 
-/// Clears the element arena after a frame, as `Arena::clear` does, and
-/// every [`ARENA_FRAMES`] frames frees the chunks none of them used: those
-/// one big frame (the first, which builds every view) added and the frames
-/// since have not needed.
+/// Clears the element arena after a frame, as `Arena::clear` does, and ends
+/// the frame for what keeps state across frames: the path caches turn their
+/// generations, and every [`ARENA_FRAMES`] frames the arena frees the chunks
+/// none of them used, which one big frame (the first, which builds every
+/// view) added and the frames since have not needed.
 pub(crate) fn clear_element_arena(arena: &mut Arena) {
+    if arena.scope_depth > 0 {
+        // Deferred: an enclosing draw still holds the arena, and ends the frame.
+        arena.clear();
+        return;
+    }
     let used = arena.current_chunk_index + 1;
     arena.clear();
-    if arena.current_chunk_index != 0 {
-        // Deferred: an enclosing draw still holds the arena.
-        return;
+    crate::fast::path_cache::end_frame();
+    let peak = &mut arena.fast_peak;
+    peak.chunks = peak.chunks.max(used);
+    peak.frames += 1;
+    if peak.frames >= ARENA_FRAMES {
+        let keep = peak.chunks;
+        arena.fast_peak = ArenaPeak::default();
+        arena.chunks.truncate(keep);
     }
-    let (peak, frames) = ARENA_PEAK.get();
-    let (peak, frames) = (peak.max(used), frames + 1);
-    if frames < ARENA_FRAMES {
-        ARENA_PEAK.set((peak, frames));
-        return;
-    }
-    arena.chunks.truncate(peak);
-    ARENA_PEAK.set((0, 0));
 }
 
 #[cfg(test)]
@@ -150,6 +155,43 @@ mod tests {
             frame(&mut arena, if i % 12 == 0 { 16 } else { 1 });
         }
         assert_eq!(arena.capacity(), grown);
+    }
+
+    #[test]
+    fn each_arena_counts_its_own_frames() {
+        let (mut a, mut b) = (Arena::new(1024), Arena::new(1024));
+        frame(&mut a, 16);
+        let grown = a.capacity();
+        // Frames of the two arenas in turn: every ARENA_FRAMES-th is b's.
+        for _ in 0..4 * ARENA_FRAMES {
+            frame(&mut b, 1);
+            frame(&mut a, 1);
+        }
+        assert!(a.capacity() < grown, "{} of {grown}", a.capacity());
+    }
+
+    #[test]
+    fn a_clear_deferred_by_an_enclosing_draw_is_no_frame() {
+        let mut arena = Arena::new(1024);
+        frame(&mut arena, 8);
+        let grown = arena.capacity();
+        // A run that ends having needed every chunk, then one short of a run
+        // of small frames.
+        for _ in 0..ARENA_FRAMES - 1 {
+            frame(&mut arena, 1);
+        }
+        for _ in 0..ARENA_FRAMES - 1 {
+            frame(&mut arena, 1);
+        }
+        arena.begin_scope();
+        arena.alloc(|| [0u8; 256]);
+        clear_element_arena(&mut arena);
+        assert_eq!(
+            arena.capacity(),
+            grown,
+            "an enclosing draw still holds the arena"
+        );
+        arena.end_scope();
     }
 
     #[crate::test]
