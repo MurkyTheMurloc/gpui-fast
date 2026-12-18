@@ -501,7 +501,7 @@ impl ArenaClearNeeded {
             std::ptr::eq(self.arena, &*cx.element_arena),
             "ArenaClearNeeded::clear called with a different App than the draw ran against"
         );
-        RefCell::borrow_mut(&cx.element_arena).clear();
+        crate::fast::idle::clear_element_arena(&mut RefCell::borrow_mut(&cx.element_arena));
     }
 }
 

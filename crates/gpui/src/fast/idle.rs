@@ -62,9 +62,40 @@ fn release_unused_chunks(arena: &mut Arena) {
     arena.chunks.truncate(arena.current_chunk_index + 1);
 }
 
+/// How many frames an element arena keeps the chunks its biggest frame among
+/// them needed: a window drawing every frame never goes idle.
+const ARENA_FRAMES: u32 = 120;
+
+thread_local! {
+    /// The most chunks a frame used since the element arena last let go of
+    /// chunks, and how many frames that was.
+    static ARENA_PEAK: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Clears the element arena after a frame, as `Arena::clear` does, and
+/// every [`ARENA_FRAMES`] frames frees the chunks none of them used: those
+/// one big frame (the first, which builds every view) added and the frames
+/// since have not needed.
+pub(crate) fn clear_element_arena(arena: &mut Arena) {
+    let used = arena.current_chunk_index + 1;
+    arena.clear();
+    if arena.current_chunk_index != 0 {
+        // Deferred: an enclosing draw still holds the arena.
+        return;
+    }
+    let (peak, frames) = ARENA_PEAK.get();
+    let (peak, frames) = (peak.max(used), frames + 1);
+    if frames < ARENA_FRAMES {
+        ARENA_PEAK.set((peak, frames));
+        return;
+    }
+    arena.chunks.truncate(peak);
+    ARENA_PEAK.set((0, 0));
+}
+
 #[cfg(test)]
 mod tests {
-    use super::release_unused_chunks;
+    use super::{ARENA_FRAMES, clear_element_arena, release_unused_chunks};
     use crate::{Arena, Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 
     #[test]
@@ -82,6 +113,43 @@ mod tests {
             arena.alloc(|| [0u8; 256]);
         }
         assert!(arena.capacity() > 1024);
+    }
+
+    /// Allocates `kib` KiB in `arena` as a frame would, then clears it.
+    fn frame(arena: &mut Arena, kib: usize) {
+        for _ in 0..kib * 4 {
+            arena.alloc(|| [0u8; 256]);
+        }
+        clear_element_arena(arena);
+    }
+
+    #[test]
+    fn a_busy_arena_lets_go_of_the_chunks_only_its_first_frame_needed() {
+        let mut arena = Arena::new(1024);
+        frame(&mut arena, 16);
+        let grown = arena.capacity();
+        // The big frame counts among the first frames: the chunks go once
+        // a whole run of frames has not needed them.
+        for _ in 0..2 * ARENA_FRAMES {
+            frame(&mut arena, 3);
+        }
+        assert!(
+            arena.capacity() < grown / 2,
+            "{} of {grown}",
+            arena.capacity()
+        );
+        assert!(arena.capacity() >= 3 * 1024, "keeps what the frames use");
+    }
+
+    #[test]
+    fn an_arena_keeps_the_chunks_a_frame_every_so_often_needs() {
+        let mut arena = Arena::new(1024);
+        frame(&mut arena, 16);
+        let grown = arena.capacity();
+        for i in 0..3 * ARENA_FRAMES {
+            frame(&mut arena, if i % 12 == 0 { 16 } else { 1 });
+        }
+        assert_eq!(arena.capacity(), grown);
     }
 
     #[crate::test]
