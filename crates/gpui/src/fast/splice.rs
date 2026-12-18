@@ -453,7 +453,10 @@ impl Window {
         let held = if unchanged {
             Vec::new()
         } else {
-            self.layout_engine.as_ref().unwrap().retained_layouts(&kept)
+            self.layout_engine
+                .as_ref()
+                .unwrap()
+                .retained_layouts(previous_layout.root, &kept)
         };
         // The next idle frame keeps this snapshot without walking the gaps.
         // Last frame's keys would lose any newly created nodes (and retain

@@ -513,13 +513,32 @@ impl TaffyLayoutEngine {
     /// retained and unclaimed this frame; otherwise keeps none of them and
     /// returns false. A subtree whose layout is reused without being requested
     /// again needs all of its nodes, just as they were.
-    /// The layouts last computed for the retained nodes `keys`, to tell once
-    /// layout is computed again whether it changed them. See
+    /// The layouts last computed for the retained nodes `keys` under `root`,
+    /// to tell once layout is computed again whether it changed them. See
     /// [`Self::layouts_unchanged`].
-    pub(crate) fn retained_layouts(&self, keys: &[u64]) -> Vec<(LayoutId, taffy::Layout)> {
-        keys.iter()
-            .filter_map(|key| self.retention.retained.get(key))
-            .filter_map(|node| Some((node.id, *self.taffy.layout(node.id.into()).ok()?)))
+    ///
+    /// A node nothing inside has changed since (Taffy holds its layout
+    /// cached) and whose parent is likewise unchanged is left out: laid out
+    /// again, it can only come out differently if its parent does, whose
+    /// layout is compared. That leaves `root`, the nodes changed inside, their
+    /// children, and the roots of separate layout trees.
+    pub(crate) fn retained_layouts(
+        &self,
+        root: LayoutId,
+        keys: &[u64],
+    ) -> Vec<(LayoutId, taffy::Layout)> {
+        let changed = |id: taffy::NodeId| self.taffy.dirty(id).unwrap_or(true);
+        let compared = |id: LayoutId| {
+            id == root || changed(id.into()) || self.taffy.parent(id.into()).is_none_or(changed)
+        };
+        std::iter::once(root)
+            .chain(
+                keys.iter()
+                    .filter_map(|key| self.retention.retained.get(key))
+                    .map(|node| node.id)
+                    .filter(|id| *id != root && compared(*id)),
+            )
+            .filter_map(|id| Some((id, *self.taffy.layout(id.into()).ok()?)))
             .collect()
     }
 
@@ -543,6 +562,8 @@ impl TaffyLayoutEngine {
     /// Whether the nodes [`Self::retained_layouts`] returned still have the
     /// layouts they had then.
     pub(crate) fn layouts_unchanged(&self, layouts: &[(LayoutId, taffy::Layout)]) -> bool {
+        #[cfg(test)]
+        LAYOUTS_COMPARED.with(|compared| compared.set(compared.get() + layouts.len()));
         layouts.iter().all(|(id, layout)| {
             self.taffy
                 .layout((*id).into())
@@ -1438,6 +1459,12 @@ fn layout_fingerprint(style: &Style, rem_size: Pixels, scale_factor: f32) -> u64
         }
     }
     hasher.finish()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many layouts [`TaffyLayoutEngine::layouts_unchanged`] compared.
+    pub(crate) static LAYOUTS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

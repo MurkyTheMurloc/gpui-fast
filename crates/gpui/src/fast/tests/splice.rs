@@ -249,3 +249,104 @@ mod ancestor_reuse {
         assert_eq!(renders.get(), after_parent);
     }
 }
+
+/// A column of row views, one of which lays its inside out differently
+/// without changing its own size.
+struct Rows {
+    rows: Vec<Entity<Row>>,
+}
+
+impl Render for Rows {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex().flex_col().children(self.rows.clone())
+    }
+}
+
+struct Row {
+    width: f32,
+    height: f32,
+}
+
+impl Render for Row {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .w(px(200.))
+            .h(px(self.height))
+            .child(div().w(px(self.width)).h(px(10.)).bg(crate::red()))
+            .child(div().w(px(30.)).h(px(10.)))
+            .child(div().w(px(40.)).h(px(10.)))
+    }
+}
+
+struct Page {
+    rows: Entity<Rows>,
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.rows.clone())
+    }
+}
+
+/// A row laid out differently inside leaves the view around it as it was,
+/// which is checked by comparing the layouts of the nodes the change could
+/// have moved: the changed row's ancestors and their children, not every
+/// node of every row.
+#[crate::test]
+fn a_spliced_view_compares_only_the_layouts_a_changed_row_can_move(cx: &mut TestAppContext) {
+    let window = cx.add_window(|_, cx| Page {
+        rows: cx.new(|cx| Rows {
+            rows: (0..40)
+                .map(|_| {
+                    cx.new(|_| Row {
+                        width: 10.,
+                        height: 20.,
+                    })
+                })
+                .collect(),
+        }),
+    });
+    let draw = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap()
+    };
+    draw(cx);
+    draw(cx);
+    let row = window
+        .update(cx, |page, _, cx| page.rows.read(cx).rows[7].clone())
+        .unwrap();
+    crate::fast::layout::LAYOUTS_COMPARED.with(|compared| compared.set(0));
+    row.update(cx, |row, cx| {
+        row.width = 20.;
+        cx.notify();
+    });
+    draw(cx);
+    let compared = crate::fast::layout::LAYOUTS_COMPARED.with(|compared| compared.get());
+    assert!(compared > 0, "the view was drawn around the row");
+    assert!(
+        compared <= 45,
+        "{compared} layouts compared for one changed row of 40"
+    );
+
+    // Taller, it moves every row below it: the view around is laid out again.
+    row.update(cx, |row, cx| {
+        row.height = 30.;
+        cx.notify();
+    });
+    draw(cx);
+    let tops: Vec<f32> = window
+        .update(cx, |_, window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .map(|quad| quad.bounds.origin.y.0 / scale)
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(tops.len(), 40);
+    assert_eq!(tops[8], 7. * 20. + 30., "the row below moved down");
+    assert_eq!(tops[39], 38. * 20. + 30.);
+}
