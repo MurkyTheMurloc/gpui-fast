@@ -87,7 +87,11 @@ pub(crate) fn clear_element_arena(arena: &mut Arena) {
     }
     let used = arena.current_chunk_index + 1;
     arena.clear();
-    crate::fast::path_cache::end_frame();
+    // Another App's draw on this thread may enclose this one; its frame, and
+    // the path caches' (the thread's), end when it does.
+    if !crate::window::draw_in_progress() {
+        crate::fast::path_cache::end_frame();
+    }
     let peak = &mut arena.fast_peak;
     peak.chunks = peak.chunks.max(used);
     peak.frames += 1;
@@ -192,6 +196,23 @@ mod tests {
             "an enclosing draw still holds the arena"
         );
         arena.end_scope();
+    }
+
+    /// Another App's draw nested in this one's ends no frame: the path caches
+    /// are the thread's, and this draw has yet to ask for its shapes.
+    #[test]
+    fn a_draw_nested_in_another_ends_no_frame() {
+        let outer = std::cell::RefCell::new(Arena::new(1024));
+        let mut inner = Arena::new(1024);
+        let ended = || crate::fast::path_cache::FRAMES_ENDED.with(|ended| ended.get());
+        let before = ended();
+        let drawing = crate::window::ElementArenaScope::enter(&outer);
+        frame(&mut inner, 1);
+        assert_eq!(ended(), before, "the outer draw is not over");
+        // The outer draw's own clear would follow; this test has no App.
+        let _ = drawing.exit(&outer);
+        frame(&mut inner, 1);
+        assert_eq!(ended(), before + 1);
     }
 
     #[crate::test]

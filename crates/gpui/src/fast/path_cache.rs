@@ -75,8 +75,20 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
     }
 
     fn insert(&mut self, key: K, value: V, bytes: usize) {
+        // Past four times the limits, the generations turn regardless: paths
+        // built where no frame ends (another thread, no window drawing) or a
+        // frame churning out new shapes have to stay bounded.
+        if self.newer.len() >= 4 * KEPT || self.bytes + bytes > 4 * KEPT_BYTES {
+            self.turn();
+        }
         self.bytes += bytes;
         self.newer.insert(key, (value, bytes));
+    }
+
+    fn turn(&mut self) {
+        self.older = std::mem::take(&mut self.newer);
+        self.bytes = 0;
+        self.frames = 0;
     }
 
     /// Turns the generations if the newer is past the limits and spans
@@ -85,9 +97,7 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
     fn end_frame(&mut self) {
         self.frames += 1;
         if self.frames >= TURN_FRAMES && (self.newer.len() >= KEPT || self.bytes > KEPT_BYTES) {
-            self.older = std::mem::take(&mut self.newer);
-            self.bytes = 0;
-            self.frames = 0;
+            self.turn();
         }
     }
 
@@ -264,8 +274,16 @@ pub(crate) fn visible(
 }
 
 /// Lets go of every kept path on this thread.
+#[cfg(test)]
+thread_local! {
+    /// How many frames [`end_frame`] ended on this thread.
+    pub(crate) static FRAMES_ENDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Ends a frame for every cache: see [`Generations::end_frame`].
 pub(crate) fn end_frame() {
+    #[cfg(test)]
+    FRAMES_ENDED.with(|ended| ended.set(ended.get() + 1));
     BUILT.with_borrow_mut(Generations::end_frame);
     BINNED.with_borrow_mut(Generations::end_frame);
     MOVED.with_borrow_mut(Generations::end_frame);
@@ -434,6 +452,24 @@ mod tests {
         end_frames(&mut kept);
         assert_eq!(kept.get(&1), Some(1), "used the frame before");
         assert_eq!(kept.get(&2), None, "not used for a whole generation");
+    }
+
+    #[test]
+    fn paths_built_where_no_frame_ends_stay_bounded() {
+        let mut kept = Generations::<u32, u32>::new();
+        for i in 0..10 * KEPT as u32 {
+            kept.insert(i, i, 1);
+        }
+        assert!(
+            kept.newer.len() + kept.older.len() <= 8 * KEPT,
+            "{} kept",
+            kept.newer.len() + kept.older.len()
+        );
+        let mut kept = Generations::<u32, u32>::new();
+        for i in 0..100 {
+            kept.insert(i, i, KEPT_BYTES / 4);
+        }
+        assert!(kept.newer.len() + kept.older.len() <= 32);
     }
 
     #[test]
