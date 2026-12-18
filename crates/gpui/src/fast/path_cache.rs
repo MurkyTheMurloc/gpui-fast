@@ -50,6 +50,9 @@ struct Generations<K, V> {
     bytes: usize,
     /// Frames ended since the generations last turned.
     frames: u32,
+    /// Whether a frame has ended on this thread. Where none does (another
+    /// thread, no window drawing), the generations turn as they are filled.
+    framed: bool,
 }
 
 impl<K: Hash + Eq, V: Clone> Generations<K, V> {
@@ -59,6 +62,7 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
             older: FxHashMap::default(),
             bytes: 0,
             frames: 0,
+            framed: false,
         }
     }
 
@@ -75,10 +79,12 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
     }
 
     fn insert(&mut self, key: K, value: V, bytes: usize) {
-        // Past four times the limits, the generations turn regardless: paths
-        // built where no frame ends (another thread, no window drawing) or a
-        // frame churning out new shapes have to stay bounded.
-        if self.newer.len() >= 4 * KEPT || self.bytes + bytes > 4 * KEPT_BYTES {
+        // A shape bigger than four generations' worth is not kept at all.
+        if bytes > 4 * KEPT_BYTES {
+            return;
+        }
+        // Where no frame ends, nothing else would ever turn the generations.
+        if !self.framed && (self.newer.len() >= 4 * KEPT || self.bytes + bytes > 4 * KEPT_BYTES) {
             self.turn();
         }
         self.bytes += bytes;
@@ -92,11 +98,16 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
     }
 
     /// Turns the generations if the newer is past the limits and spans
-    /// [`TURN_FRAMES`]. Never within a frame: one that turned mid-frame would
-    /// let go of the shapes the frame had yet to ask for again.
+    /// [`TURN_FRAMES`], or sooner past four times the limits, which frames
+    /// drawing new shapes every frame reach. Never within a frame: one that
+    /// turned mid-frame would let go of the shapes the frame had yet to ask
+    /// for again.
     fn end_frame(&mut self) {
+        self.framed = true;
         self.frames += 1;
-        if self.frames >= TURN_FRAMES && (self.newer.len() >= KEPT || self.bytes > KEPT_BYTES) {
+        let past =
+            |times: usize| self.newer.len() >= times * KEPT || self.bytes > times * KEPT_BYTES;
+        if past(4) || (self.frames >= TURN_FRAMES && past(1)) {
             self.turn();
         }
     }
@@ -273,7 +284,6 @@ pub(crate) fn visible(
     Rc::new(tiles)
 }
 
-/// Lets go of every kept path on this thread.
 #[cfg(test)]
 thread_local! {
     /// How many frames [`end_frame`] ended on this thread.
@@ -289,6 +299,7 @@ pub(crate) fn end_frame() {
     MOVED.with_borrow_mut(Generations::end_frame);
 }
 
+/// Lets go of every kept path on this thread.
 pub(crate) fn clear() {
     BUILT.with_borrow_mut(Generations::clear);
     BINNED.with_borrow_mut(Generations::clear);
@@ -470,6 +481,42 @@ mod tests {
             kept.insert(i, i, KEPT_BYTES / 4);
         }
         assert!(kept.newer.len() + kept.older.len() <= 32);
+    }
+
+    #[test]
+    fn a_quiet_window_finds_its_paths_after_another_churned_for_a_few_frames() {
+        let mut kept = Generations::<u32, u32>::new();
+        let chunk = KEPT_BYTES / 8;
+        for i in 0..9 {
+            kept.insert(i, i, chunk);
+        }
+        for _ in 0..TURN_FRAMES {
+            kept.end_frame();
+        }
+        // Another window draws new shapes, three quarters of a generation a
+        // frame, for fewer frames than a generation spans.
+        for frame in 0..5u32 {
+            for j in 0..6u32 {
+                let key = 100 + frame * 6 + j;
+                kept.insert(key, key, chunk);
+            }
+            kept.end_frame();
+        }
+        let hits = (0..9).filter(|key| kept.get(key).is_some()).count();
+        assert_eq!(hits, 9);
+    }
+
+    #[test]
+    fn one_oversized_path_leaves_the_others_kept() {
+        let mut kept = Generations::<u32, u32>::new();
+        kept.insert(0, 0, 4 * KEPT_BYTES + 1);
+        for i in 1..=100 {
+            kept.insert(i, i, 1024);
+        }
+        kept.end_frame();
+        let _ = kept.get(&0);
+        let hits = (1..=100).filter(|key| kept.get(key).is_some()).count();
+        assert_eq!(hits, 100);
     }
 
     #[test]
