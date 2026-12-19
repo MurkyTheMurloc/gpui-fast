@@ -501,7 +501,7 @@ impl ArenaClearNeeded {
             std::ptr::eq(self.arena, &*cx.element_arena),
             "ArenaClearNeeded::clear called with a different App than the draw ran against"
         );
-        RefCell::borrow_mut(&cx.element_arena).clear();
+        crate::fast::idle::clear_element_arena(&mut RefCell::borrow_mut(&cx.element_arena));
     }
 }
 
@@ -1279,7 +1279,7 @@ pub struct Window {
     /// a given rem size.
     pub(crate) rem_size_override_stack: SmallVec<[Pixels; 8]>,
     pub(crate) viewport_size: Size<Pixels>,
-    pub(crate) layout_engine: Option<TaffyLayoutEngine>,
+    pub(crate) layout_engine: Option<Box<TaffyLayoutEngine>>,
     pub(crate) fast_layout: crate::fast::layout_key::WindowLayout,
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: ElementIdStack,
@@ -2510,7 +2510,7 @@ impl Window {
             rem_size: px(16.),
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
-            layout_engine: Some(TaffyLayoutEngine::new()),
+            layout_engine: Some(Box::new(TaffyLayoutEngine::new())),
             fast_layout: crate::fast::layout_key::WindowLayout::default(),
             root: None,
             element_id_stack: ElementIdStack::default(),

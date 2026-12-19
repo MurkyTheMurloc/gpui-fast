@@ -20,21 +20,39 @@ use lyon_path::Event;
 
 use crate::{Path, PathBuilder, PathCurve, PathStyle, PathTiles};
 
-/// How many shapes a generation keeps before the older one is let go.
+/// How many shapes a generation holds before, at the end of a frame, the
+/// older one is let go.
 const KEPT: usize = 2048;
 
-/// How many bytes of curves and tiles a generation keeps before the older
-/// one is let go. A thread keeps at most two generations.
-const KEPT_BYTES: usize = 8 * 1024 * 1024;
+/// How many bytes of curves and tiles a generation holds before, at the end
+/// of a frame, the older one is let go. A thread keeps two generations of
+/// each cache.
+///
+/// The older generation is mostly shapes no frame asks for again: a
+/// sparkline or chart that changes adds a shape a frame. At 8 MiB the caches
+/// held some 27 MiB in `gpui_perf`'s workspace for the same hits. A frame
+/// whose paths take more still finds them all the next frame: generations
+/// turn only between frames.
+const KEPT_BYTES: usize = 2 * 1024 * 1024;
+
+/// How many frames a generation spans at least. Frames end once per window
+/// drawn, so in this many every window drawing in turn asks for its shapes
+/// again before the generation it found them in is let go.
+const TURN_FRAMES: u32 = 8;
 
 /// Two generations of entries: those used since the last turn, and those
-/// used before it. A hit in the older moves the entry to the newer; when the
-/// newer outgrows the limits it becomes the older and the older is let go,
-/// so an entry not used for a whole generation goes.
+/// used before it. A hit in the older moves the entry to the newer; once a
+/// frame ends with the newer past the limits, it becomes the older and the
+/// older is let go, so an entry not used for a whole generation goes.
 struct Generations<K, V> {
     newer: FxHashMap<K, (V, usize)>,
     older: FxHashMap<K, (V, usize)>,
     bytes: usize,
+    /// Frames ended since the generations last turned.
+    frames: u32,
+    /// Whether a frame has ended on this thread. Where none does (another
+    /// thread, no window drawing), the generations turn as they are filled.
+    framed: bool,
 }
 
 impl<K: Hash + Eq, V: Clone> Generations<K, V> {
@@ -43,6 +61,8 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
             newer: FxHashMap::default(),
             older: FxHashMap::default(),
             bytes: 0,
+            frames: 0,
+            framed: false,
         }
     }
 
@@ -59,12 +79,37 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
     }
 
     fn insert(&mut self, key: K, value: V, bytes: usize) {
-        if self.newer.len() >= KEPT || self.bytes + bytes > KEPT_BYTES {
-            self.older = std::mem::take(&mut self.newer);
-            self.bytes = 0;
+        // A shape bigger than four generations' worth is not kept at all.
+        if bytes > 4 * KEPT_BYTES {
+            return;
+        }
+        // Where no frame ends, nothing else would ever turn the generations.
+        if !self.framed && (self.newer.len() >= 4 * KEPT || self.bytes + bytes > 4 * KEPT_BYTES) {
+            self.turn();
         }
         self.bytes += bytes;
         self.newer.insert(key, (value, bytes));
+    }
+
+    fn turn(&mut self) {
+        self.older = std::mem::take(&mut self.newer);
+        self.bytes = 0;
+        self.frames = 0;
+    }
+
+    /// Turns the generations if the newer is past the limits and spans
+    /// [`TURN_FRAMES`], or sooner past four times the limits, which frames
+    /// drawing new shapes every frame reach. Never within a frame: one that
+    /// turned mid-frame would let go of the shapes the frame had yet to ask
+    /// for again.
+    fn end_frame(&mut self) {
+        self.framed = true;
+        self.frames += 1;
+        let past =
+            |times: usize| self.newer.len() >= times * KEPT || self.bytes > times * KEPT_BYTES;
+        if past(4) || (self.frames >= TURN_FRAMES && past(1)) {
+            self.turn();
+        }
     }
 
     fn clear(&mut self) {
@@ -239,6 +284,21 @@ pub(crate) fn visible(
     Rc::new(tiles)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many frames [`end_frame`] ended on this thread.
+    pub(crate) static FRAMES_ENDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Ends a frame for every cache: see [`Generations::end_frame`].
+pub(crate) fn end_frame() {
+    #[cfg(test)]
+    FRAMES_ENDED.with(|ended| ended.set(ended.get() + 1));
+    BUILT.with_borrow_mut(Generations::end_frame);
+    BINNED.with_borrow_mut(Generations::end_frame);
+    MOVED.with_borrow_mut(Generations::end_frame);
+}
+
 /// Lets go of every kept path on this thread.
 pub(crate) fn clear() {
     BUILT.with_borrow_mut(Generations::clear);
@@ -307,7 +367,9 @@ fn shape_key(
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Generations, KEPT, Path, PathBuilder, Rc, bin, build, clear};
+    use super::{
+        Arc, Generations, KEPT, KEPT_BYTES, Path, PathBuilder, Rc, TURN_FRAMES, bin, build, clear,
+    };
     use crate::{point, px};
 
     fn sparkline(x: f32) -> PathBuilder {
@@ -384,16 +446,117 @@ mod tests {
     #[test]
     fn generations_let_go_of_what_was_not_used_for_a_whole_generation() {
         let mut kept = Generations::<u32, u32>::new();
+        let end_frames = |kept: &mut Generations<u32, u32>| {
+            for _ in 0..TURN_FRAMES {
+                kept.end_frame();
+            }
+        };
         for i in 0..KEPT as u32 {
             kept.insert(i, i, 1);
         }
-        assert_eq!(kept.get(&0), Some(0));
-        kept.insert(u32::MAX, 0, 1);
+        end_frames(&mut kept);
+        // The next frames use one of them, and as many others.
         assert_eq!(kept.get(&1), Some(1));
         for i in 0..KEPT as u32 {
             kept.insert(KEPT as u32 + i, i, 1);
         }
-        kept.insert(u32::MAX - 1, 0, 1);
-        assert_eq!(kept.get(&2), None);
+        end_frames(&mut kept);
+        assert_eq!(kept.get(&1), Some(1), "used the frame before");
+        assert_eq!(kept.get(&2), None, "not used for a whole generation");
+    }
+
+    #[test]
+    fn paths_built_where_no_frame_ends_stay_bounded() {
+        let mut kept = Generations::<u32, u32>::new();
+        for i in 0..10 * KEPT as u32 {
+            kept.insert(i, i, 1);
+        }
+        assert!(
+            kept.newer.len() + kept.older.len() <= 8 * KEPT,
+            "{} kept",
+            kept.newer.len() + kept.older.len()
+        );
+        let mut kept = Generations::<u32, u32>::new();
+        for i in 0..100 {
+            kept.insert(i, i, KEPT_BYTES / 4);
+        }
+        assert!(kept.newer.len() + kept.older.len() <= 32);
+    }
+
+    #[test]
+    fn a_quiet_window_finds_its_paths_after_another_churned_for_a_few_frames() {
+        let mut kept = Generations::<u32, u32>::new();
+        let chunk = KEPT_BYTES / 8;
+        for i in 0..9 {
+            kept.insert(i, i, chunk);
+        }
+        for _ in 0..TURN_FRAMES {
+            kept.end_frame();
+        }
+        // Another window draws new shapes, three quarters of a generation a
+        // frame, for fewer frames than a generation spans.
+        for frame in 0..5u32 {
+            for j in 0..6u32 {
+                let key = 100 + frame * 6 + j;
+                kept.insert(key, key, chunk);
+            }
+            kept.end_frame();
+        }
+        let hits = (0..9).filter(|key| kept.get(key).is_some()).count();
+        assert_eq!(hits, 9);
+    }
+
+    #[test]
+    fn one_oversized_path_leaves_the_others_kept() {
+        let mut kept = Generations::<u32, u32>::new();
+        kept.insert(0, 0, 4 * KEPT_BYTES + 1);
+        for i in 1..=100 {
+            kept.insert(i, i, 1024);
+        }
+        kept.end_frame();
+        let _ = kept.get(&0);
+        let hits = (1..=100).filter(|key| kept.get(key).is_some()).count();
+        assert_eq!(hits, 100);
+    }
+
+    #[test]
+    fn windows_drawing_in_turn_each_find_their_paths_again() {
+        let mut kept = Generations::<u32, u32>::new();
+        // Two windows, each with a generation and a half's worth of bytes,
+        // each frame ending once one of them is drawn.
+        for frame in 0..40 {
+            let window = frame % 2;
+            let mut hits = 0;
+            for i in 0..15 {
+                let key = window * 100 + i;
+                match kept.get(&key) {
+                    Some(_) => hits += 1,
+                    None => kept.insert(key, key, KEPT_BYTES / 10),
+                }
+            }
+            kept.end_frame();
+            if frame > 1 {
+                assert_eq!(hits, 15, "frame {frame}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_bigger_than_a_generation_finds_its_paths_again_the_next_frame() {
+        let mut kept = Generations::<u32, u32>::new();
+        // Two and a half generations' worth of bytes, drawn every frame.
+        for frame in 0..3 {
+            let mut hits = 0;
+            for i in 0..25 {
+                match kept.get(&i) {
+                    Some(_) => hits += 1,
+                    None => kept.insert(i, i, KEPT_BYTES / 10),
+                }
+            }
+            kept.end_frame();
+            if frame > 0 {
+                assert_eq!(hits, 25, "frame {frame}");
+            }
+        }
     }
 }
