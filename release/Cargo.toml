@@ -1,0 +1,3 @@
+[workspace]
+resolver = "2"
+members = ["scheduler", "gpui_macros", "gpui", "gpui_apple", "gpui_wgpu", "gpui_macos", "gpui_linux", "gpui_web", "gpui_platform", "gpui_navigator"]

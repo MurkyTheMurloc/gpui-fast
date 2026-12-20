@@ -1,6 +1,10 @@
 # Metadata applied only to target/release-workspace, never upstream manifests.
 snapshot_version = "0.3.14"
-repository = "https://github.com/longbridge/gpui-fast"
+repository = "https://github.com/MurkyTheMurloc/gpui-tide"
+# The version of the crates in `release/` (script/release-dir), the copy that offline
+# consumers such as the Vi apps patch in. Stays in 0.1.x and above every gpui-fast
+# release on crates.io, so it satisfies what GPUI Kit asks for (`gpui-fast ^0.1.23` in 1.0).
+release_dir_version = "0.1.100"
 # zed-scap's Windows backend requires the five-argument capture settings API.
 windows_capture_version = "=1.4.2"
 # Upstream pins a wgpu git revision for its unreleased Vulkan surface-drop fix

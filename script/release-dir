@@ -1,0 +1,27 @@
+#!/bin/sh
+# Write the generated `gpui-fast-*` crates to release/, for consumers that build offline.
+#
+# The Vi apps (and anything else built by Nix) cannot take this workspace as it is: it has
+# git dependencies, a `[patch]` table consumers do not inherit, and crates named `gpui`
+# instead of `gpui-fast`. They must not run Bun either. So the output of
+# prepare-release.ts is committed in release/, next to the sources it comes from, and
+# consumers point `[patch.crates-io]` at its folders.
+#
+# Run it after every change to a crate listed in release.toml and commit release/ in the
+# same commit. CI fails when release/ does not match the sources.
+#
+# usage: script/release-dir          needs bun (CI pins 1.4.2)
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+version=$(sed -n 's/^release_dir_version = "\(.*\)"$/\1/p' release.toml)
+[ -n "$version" ] || { echo "release-dir: no release_dir_version in release.toml" >&2; exit 1; }
+
+bun script/prepare-release.ts --tag "v$version"
+
+rm -rf release
+mkdir release
+cp -R target/release-workspace/. release/
+rm -rf release/target release/Cargo.lock
+echo "release-dir: release/ holds gpui-fast $version; commit it with the sources"

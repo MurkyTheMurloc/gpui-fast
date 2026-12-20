@@ -118,3 +118,26 @@ jobs:
 
       - name: Clippy
         run: cargo clippy -p gpui -p gpui_perf -p gpui_navigator --all-targets --features gpui/test-support,gpui_navigator/test-support -- -D warnings
+
+  release-dir:
+    name: release/ matches the sources
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # prepare-release.ts diffs against the upstream import commit for its notices.
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      # Offline consumers build from release/; a source change without a rerun of
+      # script/release-dir would leave them on the old code.
+      - name: Regenerate release/
+        run: script/release-dir
+
+      - name: Compare
+        run: |
+          git add -N release
+          git diff --exit-code --stat -- release

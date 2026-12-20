@@ -1,0 +1,329 @@
+// Modified by Longbridge for gpui-fast.
+//! Transport rounded clip groups through the existing renderer layer graph.
+//! No public primitive or ContentMask layout changes. Texture ids in
+//! 0xF1000000.. identify clip groups, not atlas sprites or scroll tiles. Such a
+//! group's LayerFrame has tile_size=0 and contains its drawable scene plus
+//! a geometry LayerFrame (key u32::MAX). Horizontal radii are on the group
+//! sprite and vertical radii occupy that frame's background RGBA, in
+//! TL/TR/BR/BL order. This frame is metadata and is never composited.
+//! Renderers evaluate the independent padding edges in colour fragments;
+//! rounded groups do not allocate intermediate render targets.
+
+use std::{mem, time::Duration};
+
+use crate::fast::rounded_clip::{ClipOperation, Shape};
+use crate::{
+    AtlasTextureId, AtlasTextureKind, AtlasTile, ContentMask, LayerContent, LayerFrame, LayerKey,
+    PolychromeSprite, Rgba, ScaledPixels, Scene, TileId, bounds_tree::BoundsTree,
+    scene::PaintOperation,
+};
+
+const CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
+const GEOMETRY_KEY: LayerKey = LayerKey(u32::MAX);
+
+/// Materialize private paint scopes as existing, renderer-readable layer
+/// objects. Preserve the original operation stream for retained paint ranges.
+pub(crate) fn compile(scene: &mut Scene) {
+    if scene.fast_rounded_clip.compiled {
+        return;
+    }
+    if scene.fast_rounded_clip.scopes.is_empty() {
+        // No clips this frame: the spare buffers go rather than wait for one.
+        scene.fast_rounded_clip.spare = Vec::new();
+        return;
+    }
+    // The platform reads the original placements for layout, stacking, and
+    // input. Only the renderer traverses holes inside clip groups.
+    scene.native_views.sort_by_key(|view| view.order);
+    scene.keep_first_painted_native_views();
+    // Filtered layers, backdrops and shaders are drawn only by the renderers' own pass loops,
+    // which know nothing of clip groups, so such a scene keeps its rectangular clips.
+    if !scene.effects.is_empty() || !scene.backdrops.is_empty() || !scene.shaders.is_empty() {
+        scene.fast_rounded_clip.spare = Vec::new();
+        return;
+    }
+    let mut operations = mem::take(&mut scene.paint_operations);
+    let mut spare = mem::take(&mut scene.fast_rounded_clip.spare);
+    // The pool holds last frame's painted scene, then its clips' in the order they
+    // opened; reversed, popping hands each its own buffers back.
+    spare.reverse();
+    let layers: Vec<LayerFrame> = scene
+        .layers
+        .frames
+        .iter()
+        .filter(|frame| frame.tile_size != 0)
+        .cloned()
+        .collect();
+    // Each clip scene orders its primitives with the tree the clip opened
+    // at the same place had last frame, so the tree is replayed.
+    let mut trees = mem::take(&mut scene.fast_rounded_clip.trees);
+    let new_scene = |spare: &mut Vec<Scene>, tree| {
+        let mut scene = spare.pop().unwrap_or_default();
+        scene.layers.frames.extend_from_slice(&layers);
+        scene.primitive_bounds = tree;
+        scene
+    };
+    let mut opened = 0;
+    let mut slots = Vec::new();
+    let mut stack = vec![new_scene(&mut spare, trees.take(None))];
+    let mut shapes = Vec::new();
+    let mut redundant = Vec::new();
+    for operation in &operations {
+        match operation {
+            PaintOperation::FastRoundedClip(ClipOperation::Begin(shape)) => {
+                let already_active = shapes.contains(shape);
+                redundant.push(already_active);
+                shapes.push(*shape);
+                if !already_active {
+                    stack.push(new_scene(&mut spare, trees.take(Some(opened))));
+                    slots.push(opened);
+                    opened += 1;
+                }
+            }
+            PaintOperation::FastRoundedClip(ClipOperation::End) => {
+                let shape = shapes.pop().expect("balanced rounded clips");
+                if redundant.pop().expect("rounded clip ownership") {
+                    continue;
+                }
+                let mut child = stack.pop().expect("rounded clip scene");
+                let slot = slots.pop().expect("rounded clip tree");
+                trees.put(Some(slot), mem::take(&mut child.primitive_bounds));
+                if child.is_empty() {
+                    recycle(&mut spare, child);
+                    continue;
+                }
+                child.layers.frames.push(geometry(shape));
+                child.finish();
+                let parent = stack.last_mut().expect("parent rounded clip scene");
+                let key = LayerKey(0x0100_0000 + parent.layers.frames.len() as u32);
+                parent.layers.frames.push(LayerFrame {
+                    key,
+                    generation: 0,
+                    background: Rgba::default(),
+                    tile_size: 0,
+                    content: LayerContent::from(child),
+                    dirty_tiles: Vec::new(),
+                });
+                parent.insert_primitive(PolychromeSprite {
+                    order: 0,
+                    pad: 0,
+                    grayscale: false.into(),
+                    opacity: 1.,
+                    bounds: shape.bounds,
+                    content_mask: ContentMask {
+                        bounds: shape.bounds,
+                    },
+                    corner_radii: shape.radii.map(|radius| radius.width),
+                    tile: AtlasTile {
+                        texture_id: AtlasTextureId {
+                            index: CLIP_TEXTURE_BASE + key.0 - 0x0100_0000,
+                            kind: AtlasTextureKind::Polychrome,
+                        },
+                        tile_id: TileId(0),
+                        padding: 0,
+                        bounds: Default::default(),
+                    },
+                });
+            }
+            PaintOperation::Primitive(crate::Primitive::NativeView(view)) => {
+                // AppKit hosts one occurrence of each view. Keep its first paint
+                // across sibling clip groups as well as within any one scene.
+                if scene
+                    .native_views
+                    .iter()
+                    .any(|first| first.id == view.id && first.hitbox_id == view.hitbox_id)
+                {
+                    stack.last_mut().unwrap().insert_primitive(*view);
+                }
+            }
+            // An animated sprite inside a clip takes its animation into the clip's scene, which
+            // `advance_animations` moves it in.
+            PaintOperation::Primitive(crate::Primitive::MonochromeSprite(sprite))
+                if stack.len() > 1 =>
+            {
+                let clip = stack.last_mut().unwrap();
+                match sprite
+                    .animation
+                    .index()
+                    .and_then(|index| scene.animations.get(index))
+                {
+                    Some(animation) => clip.insert_animated_sprite(*sprite, *animation),
+                    None => clip.insert_primitive(*sprite),
+                }
+            }
+            PaintOperation::Primitive(primitive) => stack
+                .last_mut()
+                .unwrap()
+                .insert_primitive(primitive.clone()),
+            PaintOperation::StartLayer(bounds) => stack.last_mut().unwrap().push_layer(*bounds),
+            PaintOperation::EndLayer => stack.last_mut().unwrap().pop_layer(),
+            PaintOperation::StartFilter(bounds, origin, mask, filter) => stack
+                .last_mut()
+                .unwrap()
+                .push_filter(*bounds, *origin, *mask, *filter),
+            PaintOperation::EndFilter => stack.last_mut().unwrap().pop_filter(),
+            PaintOperation::StartSpan(id, bounds) => {
+                stack.last_mut().unwrap().push_span(*id, *bounds)
+            }
+            PaintOperation::EndSpan => stack.last_mut().unwrap().pop_span(),
+        }
+    }
+    assert!(
+        shapes.is_empty() && stack.len() == 1,
+        "balanced rounded clips"
+    );
+    let mut compiled = stack.pop().unwrap();
+    // Swapped rather than replaced: the root's own buffers go back with the old scene.
+    mem::swap(&mut compiled.paint_operations, &mut operations);
+    compiled.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);
+    // The scene keeps the tree it was painted with, for the next paint.
+    let root = mem::replace(
+        &mut compiled.primitive_bounds,
+        mem::take(&mut scene.primitive_bounds),
+    );
+    trees.put(None, root);
+    compiled.fast_rounded_clip.trees = trees;
+    if scene.native_views.len() != compiled.native_views.len() {
+        let mut direct = mem::replace(
+            &mut compiled.native_views,
+            mem::take(&mut scene.native_views),
+        );
+        direct.sort_by_key(|view| view.order);
+        let indices = direct
+            .iter()
+            .map(|view| {
+                compiled
+                    .native_views
+                    .iter()
+                    .position(|placement| {
+                        placement.id == view.id && placement.hitbox_id == view.hitbox_id
+                    })
+                    .expect("every directly drawn native view has a placement")
+            })
+            .collect();
+        compiled.fast_rounded_clip.native_batches =
+            Some(Box::new(NativeBatches { direct, indices }));
+    }
+    compiled.fast_rounded_clip.compiled = true;
+    mem::swap(&mut compiled.sort_scratch, &mut scene.sort_scratch);
+    // The original spans index `operations`, which the compiled scene keeps; its own index the
+    // root's shorter stream and miss every span inside a clip. The animations go along, and
+    // `Scene::finish` points them at the root's sprites; a clip's scene has its own.
+    mem::swap(&mut compiled.spans, &mut scene.spans);
+    mem::swap(&mut compiled.animations, &mut scene.animations);
+    scene.paint_operations = operations;
+    let painted = mem::replace(scene, compiled);
+    // Spares this frame didn't use are freed, so the pool holds one frame's clips.
+    spare.clear();
+    spare.shrink_to(opened + 1);
+    recycle(&mut spare, painted);
+    scene.fast_rounded_clip.spare = spare;
+}
+
+/// Keeps the clip scenes of `scene`'s layer frames that nothing else holds, before
+/// `Scene::clear` drops the frames.
+pub(crate) fn recycle_clips(scene: &mut Scene) {
+    for frame in &mut scene.layers.frames {
+        if frame.tile_size == 0
+            && frame.key != GEOMETRY_KEY
+            && let Some(clip) = frame.content.scene_mut()
+        {
+            recycle(&mut scene.fast_rounded_clip.spare, mem::take(clip));
+        }
+    }
+}
+
+/// Frees the scenes `scene` keeps for its next rounded clips, for a window gone idle.
+pub(crate) fn release_spares(scene: &mut Scene) {
+    scene.fast_rounded_clip.spare = Vec::new();
+}
+
+/// Clears `scene` and keeps it, with the scenes it kept, for `compile` to build in.
+pub(crate) fn recycle(spare: &mut Vec<Scene>, mut scene: Scene) {
+    scene.clear();
+    // What it last sorted would otherwise stay alive in the pool: paths' tiles, video frames.
+    crate::fast::scene::SortScratch::clear(&mut scene.sort_scratch);
+    // The scene before the clips nested in it, which is the order they open in.
+    let mut nested = mem::take(&mut scene.fast_rounded_clip.spare);
+    spare.push(scene);
+    spare.append(&mut nested);
+}
+
+/// Moves the animated sprites inside `scene`'s rounded clips, as [`Scene::advance_animations`]
+/// moves its own. A clip scene something else still holds is left as it is.
+pub(crate) fn advance_animations(scene: &mut Scene, elapsed: Duration) {
+    for frame in &mut scene.layers.frames {
+        if frame.tile_size == 0
+            && let Some(clip) = frame.content.scene_mut()
+        {
+            clip.advance_animations(elapsed);
+        }
+    }
+}
+
+/// The bounds trees of the scenes `compile` builds: the root scene's, and
+/// each clip's by the order the clips are opened in.
+#[derive(Default)]
+pub(crate) struct ClipTrees {
+    root: BoundsTree<ScaledPixels>,
+    clips: Vec<BoundsTree<ScaledPixels>>,
+}
+
+impl ClipTrees {
+    /// The tree of the root (`None`) or of the clip opened `slot`th, cleared
+    /// so that it replays what it was given last time.
+    fn take(&mut self, slot: Option<usize>) -> BoundsTree<ScaledPixels> {
+        let mut tree = match slot {
+            None => mem::take(&mut self.root),
+            Some(slot) => self.clips.get_mut(slot).map(mem::take).unwrap_or_default(),
+        };
+        tree.clear();
+        tree
+    }
+
+    fn put(&mut self, slot: Option<usize>, tree: BoundsTree<ScaledPixels>) {
+        match slot {
+            None => self.root = tree,
+            Some(slot) => {
+                if self.clips.len() <= slot {
+                    self.clips.resize_with(slot + 1, Default::default);
+                }
+                self.clips[slot] = tree;
+            }
+        }
+    }
+}
+
+/// A clip's child scene draws its own native view holes. The root retains
+/// all placements in upstream draw order for platform layout and input, and
+/// emits GPU batches for just the views directly painted into that scene.
+pub(crate) struct NativeBatches {
+    direct: Vec<crate::PaintNativeView>,
+    indices: Vec<usize>,
+}
+
+pub(crate) fn native_batches(scene: &Scene) -> (&[crate::PaintNativeView], Option<&[usize]>) {
+    match scene.fast_rounded_clip.native_batches.as_deref() {
+        Some(batches) => (&batches.direct, Some(&batches.indices)),
+        None => (&scene.native_views, None),
+    }
+}
+
+fn geometry(shape: Shape) -> LayerFrame {
+    let r = shape.radii;
+    LayerFrame {
+        key: GEOMETRY_KEY,
+        generation: 0,
+        // Private analytic geometry: horizontal radii are on the group sprite;
+        // this non-composited frame carries the corresponding vertical radii.
+        background: Rgba {
+            r: r.top_left.height.0,
+            g: r.top_right.height.0,
+            b: r.bottom_right.height.0,
+            a: r.bottom_left.height.0,
+        },
+        tile_size: 0,
+        content: Scene::default().into(),
+        dirty_tiles: Vec::new(),
+    }
+}
