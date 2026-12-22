@@ -280,6 +280,7 @@ pub(crate) fn prepaint_text(
     }
     if let Some(inner) = layout.0.borrow_mut().as_mut() {
         inner.bounds = Some(bounds);
+        inner.fast_align = window.text_style_stack.text_align();
     }
 }
 
@@ -515,6 +516,7 @@ fn measure_text(
             truncate_width,
             size: Some(Size::default()),
             bounds: None,
+            fast_align: Default::default(),
         });
         return Size::default();
     };
@@ -533,6 +535,7 @@ fn measure_text(
         truncate_width,
         size: Some(size),
         bounds: None,
+        fast_align: Default::default(),
     });
     size
 }
@@ -623,6 +626,7 @@ fn copy_measurement(inner: &TextLayoutInner) -> TextLayoutInner {
         truncate_width: inner.truncate_width,
         size: inner.size,
         bounds: None,
+        fast_align: inner.fast_align,
     }
 }
 
@@ -1291,11 +1295,9 @@ pub(crate) fn line_paint_bounds(
         .chain([layout.width]);
     for (row, row_end) in row_ends.enumerate() {
         let width = row_end - row_start;
-        let offset = match align {
-            crate::TextAlign::Left => crate::Pixels::ZERO,
-            crate::TextAlign::Center => (align_width - width) / 2.,
-            crate::TextAlign::Right => align_width - width,
-        };
+        let aligned_width =
+            crate::fast::text_align::row_width(width, align_width, row < wrap_boundaries.len());
+        let offset = crate::fast::text_align::shift(aligned_width, align_width, align);
         bounds = bounds.union(&crate::Bounds::new(
             crate::point(origin.x + offset, origin.y + line_height * row as f32),
             crate::size(width, line_height),

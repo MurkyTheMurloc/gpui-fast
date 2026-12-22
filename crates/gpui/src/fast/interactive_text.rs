@@ -79,8 +79,9 @@ pub(crate) fn insert_clickable_hitboxes(
                 line_height,
                 |ix| contains(&ranges, line_start_ix + ix),
                 |stretch| {
+                    let origin = crate::fast::text_align::from_line(inner, line, stretch.origin);
                     let stretch =
-                        Bounds::new(line_origin + stretch.origin, stretch.size).intersect(&bounds);
+                        Bounds::new(line_origin + origin, stretch.size).intersect(&bounds);
                     if !stretch.is_empty() {
                         hitboxes
                             .0

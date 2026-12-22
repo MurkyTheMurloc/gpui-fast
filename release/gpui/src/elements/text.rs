@@ -597,6 +597,7 @@ pub(crate) struct TextLayoutInner {
     pub(crate) truncate_width: Option<Pixels>,
     pub(crate) size: Option<Size<Pixels>>,
     pub(crate) bounds: Option<Bounds<Pixels>>,
+    pub(crate) fast_align: crate::TextAlign,
 }
 
 impl TextLayout {
@@ -721,6 +722,8 @@ impl TextLayout {
                 line_start_ix += line.len() + 1;
             } else {
                 let position_within_line = position - line_origin;
+                let position_within_line =
+                    crate::fast::text_align::to_line(element_state, line, position_within_line);
                 match line.index_for_position(position_within_line, line_height) {
                     Ok(index_within_line) => return Ok(line_start_ix + index_within_line),
                     Err(index_within_line) => return Err(line_start_ix + index_within_line),
@@ -755,7 +758,9 @@ impl TextLayout {
                 continue;
             } else {
                 let ix_within_line = index - line_start_ix;
-                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
+                let position = line.position_for_index(ix_within_line, line_height)?;
+                let position = crate::fast::text_align::from_line(element_state, line, position);
+                return Some(line_origin + position);
             }
         }
 
