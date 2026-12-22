@@ -22,6 +22,7 @@ bun script/prepare-release.ts --tag "v$version"
 
 rm -rf release
 mkdir release
-cp -R target/release-workspace/. release/
+# -L: the generator leaves LICENSE-APACHE as a link to an absolute path of this machine.
+cp -RL target/release-workspace/. release/
 rm -rf release/target release/Cargo.lock
 echo "release-dir: release/ holds gpui-fast $version; commit it with the sources"
