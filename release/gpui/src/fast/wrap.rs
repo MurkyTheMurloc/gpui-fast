@@ -1,3 +1,4 @@
+// Modified by Longbridge for gpui-fast.
 //! Where a row of shaped text ends when a space does not fit on it.
 
 use crate::LineLayout;

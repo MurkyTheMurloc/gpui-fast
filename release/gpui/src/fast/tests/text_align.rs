@@ -1,3 +1,4 @@
+// Modified by Longbridge for gpui-fast.
 //! Tests of what centred and right-aligned text answers about a point or an
 //! index; see [`crate::fast::text_align`].
 

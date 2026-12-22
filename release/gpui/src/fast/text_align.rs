@@ -1,3 +1,4 @@
+// Modified by Longbridge for gpui-fast.
 //! Where the rows of centred and right-aligned text are, for whoever asks a
 //! text's layout about a point or an index.
 //!

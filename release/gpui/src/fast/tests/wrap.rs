@@ -1,3 +1,4 @@
+// Modified by Longbridge for gpui-fast.
 //! Tests of where rows of shaped text end; see [`crate::fast::wrap`].
 
 use crate::{TestAppContext, font, px};
