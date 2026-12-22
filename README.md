@@ -1,6 +1,6 @@
-# GPUI Fast
+# GPUI Tide
 
-A performance-focused fork of [Zed's GPUI](https://gpui.rs) with incremental rendering and native window composition. [v0.1.0](https://github.com/longbridge/gpui-fast/releases/tag/v0.1.0) is available on crates.io. The project remains experimental.
+Our fork of [GPUI Fast](https://github.com/longbridge/gpui-fast), Longbridge's performance-focused fork of [Zed's GPUI](https://gpui.rs) with incremental rendering and native window composition. It carries our own performance work and fixes on top and is what the Vi desktop apps build on. The crates keep GPUI Fast's names (`gpui-fast`, `gpui-fast-platform`, ...), because GPUI Kit selects its core by those names. The project remains experimental.
 
 - **Retained Mode** reuses unchanged views, layout nodes and text measurements.
 - **Scroll layers** reuse cached GPU tiles and list rows while scrolling, on macOS, Linux and Windows.
@@ -64,6 +64,15 @@ gpui_platform = { package = "gpui-fast-platform", version = "0.1.0", features = 
 ```
 
 The platform features above select Linux backends; omit them on macOS and Windows. GPUI Kit applications should follow the [compatibility setup](compat/README.md) to use the same GPUI core.
+
+To build on this fork rather than the crates.io release, without Bun and offline (Nix), take this repository as a Git submodule and patch in the generated crates from [`release/`](docs/releasing.md#the-release-directory-for-offline-consumers):
+
+```toml
+[patch.crates-io]
+gpui-fast = { path = "vendor/gpui-tide/release/gpui" }
+gpui-fast-platform = { path = "vendor/gpui-tide/release/gpui_platform" }
+# ... one line per crate in release.toml
+```
 
 Changes to render state outside tracked entities, globals and list/scroll state need `cx.notify()`. See [Retained Mode](docs/retained-mode.md#what-an-application-needs-to-know) for details.
 

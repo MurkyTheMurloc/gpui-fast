@@ -1,2 +1,5 @@
 /target
 /.claude/worktrees/
+# Build output of the generated crates; consumers resolve their own lock file
+/release/target
+/release/Cargo.lock

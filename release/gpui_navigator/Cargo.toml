@@ -1,0 +1,59 @@
+# Modified by Longbridge for gpui-fast publication.
+[package]
+name = "gpui-fast-navigator"
+publish = ["crates-io"]
+version = "0.1.100"
+edition = "2024"
+rust-version = "1.88"
+description = "gpui_navigator: GPUI with gpui-fast rendering and layout optimizations"
+license = "Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/MurkyTheMurloc/gpui-tide"
+keywords = ["gpui", "navigator", "navigation", "transitions", "ui"]
+categories = ["gui", "development-tools"]
+authors = ["Vanya Stafford", "Longbridge"]
+documentation = "https://docs.rs/gpui-fast-navigator/0.1.100/gpui_navigator/"
+autoexamples = false
+autobenches = false
+autotests = false
+include = ["/src/**", "/resources/**", "/build.rs", "/Cargo.toml", "/README.md", "/LICENSE", "/NOTICE"]
+
+[dependencies.gpui]
+default-features = false
+package = "gpui-fast"
+version = "^0.1.100"
+path = "../gpui"
+
+[dependencies.lru]
+version = "0.16"
+optional = true
+
+[dependencies.log]
+version = "0.4"
+optional = true
+
+[dependencies.tracing]
+version = "0.1"
+optional = true
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+optional = true
+
+[features]
+default = ["log", "guard", "middleware", "cache", "transition"]
+guard = []
+middleware = []
+transition = []
+cache = ["dep:lru"]
+serde = ["dep:serde"]
+log = ["dep:log"]
+tracing = ["dep:tracing"]
+test-support = ["gpui/test-support"]
+
+[lib]
+name = "gpui_navigator"
+
+[lints.rust.unexpected_cfgs]
+level = "allow"

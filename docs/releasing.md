@@ -88,6 +88,27 @@ Published crates cannot themselves change which GPUI version an existing
 GPUI Kit dependency uses. GPUI Kit also needs to select the same fast core
 before their GPUI types can be mixed.
 
+## The release directory for offline consumers
+
+`release/` holds the crates `prepare-release.ts` generates, at the version
+`release_dir_version` in `release.toml` (0.1.x, above every crates.io release).
+Consumers that build offline and without Bun (Nix with crane, the Vi apps)
+take this repository as a Git submodule and point `[patch.crates-io]` at its
+folders: `gpui-fast` at `release/gpui`, `gpui-fast-platform` at
+`release/gpui_platform`, and so on for every crate in `release.toml`. The
+submodule's commit is then the one place that sets their GPUI.
+
+After every change to a crate in `release.toml`, run
+
+```sh
+script/release-dir
+```
+
+and commit `release/` together with the change; CI fails when the two differ.
+In the consumer, `cargo update -p gpui-fast -p gpui-fast-platform ...` moves
+the lock file the first time: Cargo does not switch a locked registry package
+to a patch by itself.
+
 ## Local validation
 
 Run from the repository root:
