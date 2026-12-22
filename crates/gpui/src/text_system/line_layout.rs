@@ -383,6 +383,7 @@ impl LineLayout {
                 (order, at)
             }
         };
+        let fast_spaces_hang = crate::fast::wrap::spaces_hang(self);
         let mut glyphs = order
             .into_iter()
             .enumerate()
@@ -423,7 +424,8 @@ impl LineLayout {
             let next_x = glyphs.peek().map_or(end, |(_, _, _, x)| *x);
             let width = next_x - last_boundary_x;
 
-            if width > wrap_width && at > last_boundary_at {
+            let fast_hangs = fast_spaces_hang && byte == b' ';
+            if width > wrap_width && at > last_boundary_at && !fast_hangs {
                 // When used line_clamp, we should limit the number of lines.
                 if let Some(max_lines) = max_lines
                     && boundaries.len() >= max_lines.saturating_sub(1)

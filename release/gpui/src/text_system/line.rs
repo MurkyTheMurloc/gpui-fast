@@ -1047,6 +1047,8 @@ fn aligned_origin_x(
     };
 
     let line_width = end_of_line - last_glyph_x;
+    let line_width =
+        crate::fast::text_align::row_width(line_width, align_width, wrap_boundary.is_some());
     aligned_x(origin.x, align_width, line_width, align)
 }
 
